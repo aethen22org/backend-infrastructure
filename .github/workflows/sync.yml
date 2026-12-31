@@ -27,9 +27,9 @@ jobs:
     env:
       TF_IN_AUTOMATION: '1'
       TF_INPUT: '0'
-      # Use jq -s: a second response must not mask an error in the first.
+      # jq -s must see exactly one response body followed by curl's HTTP status.
       R2_RESULT: >-
-        select(length == 1) | .[0] |
+        select(length == 2 and .[1] == 200) | .[0] |
         select(.success == true and .errors == [] and (.messages | type == "array")) |
         .result | select(type == "object")
     steps:
@@ -131,7 +131,8 @@ jobs:
           domains="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$TF_VAR_bucket_name/domains"
           api() {
             printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" |
-              curl -qfsS --max-time 60 --header @- "$@" | jq -cse "$R2_RESULT"
+              curl -qfsS --max-time 60 --header @- --write-out '\n%{response_code}\n' "$@" |
+              jq -cse "$R2_RESULT"
           }
           failed=0
           if ! api -X PUT --json '{"enabled":false}' "$domains/managed" |
@@ -158,7 +159,7 @@ jobs:
           domains="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$TF_VAR_bucket_name/domains"
           check() {
             printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" |
-              curl -qfsS --max-time 60 --header @- "$domains/$1" |
+              curl -qfsS --max-time 60 --header @- --write-out '\n%{response_code}\n' "$domains/$1" |
               jq -cse "$R2_RESULT" | jq -e "$2" > /dev/null
           }
           failed=0

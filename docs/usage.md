@@ -23,6 +23,9 @@ respond by enabling paid usage. See [R2 pricing](https://developers.cloudflare.c
 
 ## Authoritative inputs
 
+The guard requires HTTP 200 for billing and R2 reads, stopping sync on HTTP 206
+Partial Content and redirects even if the body contains a success response.
+
 1. With Billing Read, get [`/accounts/{account_id}/billable-usage/info`](https://developers.cloudflare.com/api/billing/usage/methods/get-info-v1/).
    Require coverage, exactly one active subscription (no `end_timestamp`) and
    one distinct `billing_cycle_anchor_timestamp`. In UTC let `A` be the anchor

@@ -37,6 +37,8 @@ check "$fixtures/rollover.json" 0 '
   .completed_period.start == "2026-02-14" and .completed_period.end == .period.start'
 check "$fixtures/rollover.json" 0 '.period.start == "2026-02-14" and .usage.class_a.value == 99 and .usage.storage.value == 7.99' --completed 2026-02-14
 check "$fixtures/rollover.json" 1 '.reason == "unverifiable_period"' --completed 2026-02-01
+jq -b '.completed_usage.http_status = 206' "$fixtures/rollover.json" > "$scratch/partial-summary.json"
+check "$scratch/partial-summary.json" 1 '.reason == "unverifiable_billing" and .usage == null' --completed 2026-02-14
 jq -b '.completed_usage.result[0].ChargePeriodEnd = "2026-02-29T00:00:00Z"' "$fixtures/rollover.json" > "$scratch/date.json"
 check "$scratch/date.json" 1 '.reason == "unverifiable_billing" and .usage == null' --completed 2026-02-14
 check "$fixtures/missing-usage.json" 1 '.reason == "unverifiable_billing" and .usage == null and .analytics.requests == 17'
@@ -49,6 +51,13 @@ variant() {
   jq -b "$1" "$fixtures/ok.json" > "$scratch/case.json"
   check "$scratch/case.json" "$2" "$3"
 }
+# Keep the success body intact: curl --fail alone accepts partial responses and redirects.
+variant '.info.http_status = 302' 1 '.reason == "unverifiable_period" and .period == null'
+variant '.usage.http_status = 206' 1 '.reason == "unverifiable_billing" and .usage == null'
+variant '.pages[1].http_status = 206' 1 '.reason == "unverifiable_objects" and .objects_standard == null'
+variant '.custom.http_status = 307' 1 '.reason == "unverifiable_domains" and .public_access == null'
+variant '.analytics.http_status = 206' 0 '.analytics.requests == null and .usage.storage.value == 3'
+
 # A single misclassified request could leave the account just below the stop.
 variant '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 |
   .ServiceName = "Class A Operations" | .ChargeDescription = "R2 Class A Operations usage measured in Requests")]' \
@@ -124,15 +133,24 @@ while read -r line; do
 done < .github/workflows/sync.yml
 [[ -n $r2_result && -n $policy ]]
 reply=$(jq -bce '.managed' "$fixtures/ok.json")
-jq -bcse "$r2_result" <<<"$reply" | jq -be '.enabled == false' >/dev/null
+domain_reply() {
+  printf '%s\n%s\n' "$1" "$2" | jq -bcse "$r2_result"
+}
+domain_reply "$reply" 200 | jq -be '.enabled == false' >/dev/null
+for code in '' 206 302; do
+  if domain_reply "$reply" "$code" >/dev/null; then
+    printf 'FAIL accepted domain response with status: %s\n' "$code" >&2
+    exit 1
+  fi
+done
 for change in 'del(.errors)' '.messages = null' '.errors = [{message:"hidden"}]' '(.success = false), .'; do
   invalid=$(jq -bce "$change" <<<"$reply")
-  if jq -bcse "$r2_result" <<<"$invalid" >/dev/null; then
+  if domain_reply "$invalid" 200 >/dev/null; then
     printf 'FAIL accepted invalid R2 response: %s\n' "$change" >&2
     exit 1
   fi
 done
-printf 'PASS domain response policy: valid, incomplete, conflicting and multiple replies\n'
+printf 'PASS domain response policy: HTTP status, incomplete, conflicting and multiple replies\n'
 
 plan() {
   local actions=$1 allow=$2 expected=$3 status=0

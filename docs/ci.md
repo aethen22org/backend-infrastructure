@@ -62,9 +62,9 @@ Terraform pins `cloudflare_r2_managed_domain.enabled` false. After apply the
 write step also disables managed access and detaches every attached custom
 domain, including disabled ones. A read-only check independently re-reads both
 endpoints; only `enabled: false` and an empty custom list pass. Each R2 call
-must return one success response with an empty `errors` array, a `messages`
-array and the expected result. Missing fields or conflicting responses are
-not proof of privacy.
+must return HTTP 200 and one success response with an empty `errors` array,
+a `messages` array and the expected result. Partial responses, redirects and
+missing fields are not proof of privacy.
 
 If a managed write is rejected, keep the pin, stop sync and escalate the
 permission/API blocker. For a failed removal, follow the run's error annotation:

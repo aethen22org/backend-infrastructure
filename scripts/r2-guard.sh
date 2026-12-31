@@ -39,20 +39,28 @@ trap finish EXIT
 # Send the bearer header on stdin, not on the command line. Do not follow redirects.
 request() {
   printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" |
-    curl -q --fail --silent --connect-timeout 10 --max-time 60 --header @- "$@"
+    curl -q --fail --silent --connect-timeout 10 --max-time 60 --header @- \
+      --write-out '\n%{response_code}\n' "$@"
 }
 
-# Fixtures contain the same response envelopes as the live endpoints.
+# Match curl's two outputs: one JSON body, then the HTTP status as a separate number.
+# Only offline fixtures can override the default 200 via http_status.
+fixture_response() {
+  jq -bce --arg field "$1" --argjson index "${2:-0}" '
+    (if $field == "pages" then .pages[$index] else .[$field] end) |
+    ., (if has("http_status") then .http_status else 200 end)' <<<"$fixture"
+}
+
 fetch() {
   local field=$1 path=$2 index=${3:-0}
   if [[ -n $fixture ]]; then
-    jq -bce --arg field "$field" --argjson index "$index" '
-      if $field == "pages" then .pages[$index] else .[$field] end' <<<"$fixture"
+    fixture_response "$field" "$index"
   else
     request "$base/$path"
   fi | jq -bcse --arg api "${path%%[/?]*}" '
+    # curl --fail still succeeds on partial content and redirects.
+    select(length == 2 and .[1] == 200) | .[0] |
     # Billing permits explicit nulls; neither API permits omitted envelope fields.
-    select(length == 1) | .[0] |
     select(.success == true and .result != null and has("errors") and has("messages") and
       (.errors == [] or ($api == "billable-usage" and .errors == null)) and
       ((.messages | type == "array") or ($api == "billable-usage" and .messages == null)))'
@@ -153,14 +161,14 @@ billed() {
 # A query, never a mutation. Its absence, failure or value cannot change the gate.
 analytics() {
   if [[ -n $fixture ]]; then
-    jq -bce '.analytics' <<<"$fixture"
+    fixture_response analytics
   else
     local query
     query=$(jq -bcn --arg id "$account" --argjson window "$period" --arg now "$now" '{
       query:"query($id:string!, $start:Time, $end:Time){viewer{accounts(filter:{accountTag:$id}){r2OperationsAdaptiveGroups(limit:1,filter:{datetime_geq:$start,datetime_leq:$end}){sum{requests}}}}}",
       variables:{id:$id,start:$window.start_at,end:$now}}')
     request --json "$query" https://api.cloudflare.com/client/v4/graphql
-  fi | jq -bcse 'select(length == 1) | .[0] | select(.errors == null or .errors == []) |
+  fi | jq -bcse 'select(length == 2 and .[1] == 200) | .[0] | select(.errors == null or .errors == []) |
     .data.viewer.accounts[0].r2OperationsAdaptiveGroups[0].sum.requests | select(type == "number" and isfinite and . >= 0)'
 }
 
