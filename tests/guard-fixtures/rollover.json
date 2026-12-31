@@ -1,19 +1,19 @@
 {
   "now":"2026-03-16T00:00:00Z",
-  "info":{"success":true,"result":{"covered":true,"subscriptions":[{"id":"demo","start_timestamp":"2026-01-15T00:00:00Z","billing_cycle_anchor_timestamp":"2026-01-15T00:00:00Z"}]}},
-  "usage":{"success":true,"result":[
+  "info":{"success":true,"errors":null,"messages":null,"result":{"covered":true,"subscriptions":[{"id":"demo","start_timestamp":"2026-01-15T00:00:00Z","billing_cycle_anchor_timestamp":"2026-01-15T00:00:00Z"}]}},
+  "usage":{"success":true,"errors":null,"messages":null,"result":[
     {"ServiceName":"R2 Storage","BillingAccountId":"test","BillingPeriodStart":"2026-03-16T00:00:00Z","ChargeCategory":"Usage","ChargePeriodStart":"2026-03-16T00:00:00Z","ChargePeriodEnd":"2026-03-17T00:00:00Z","ConsumedUnit":"GB-month","ConsumedQuantity":0},
     {"ServiceName":"R2","BillingAccountId":"test","BillingPeriodStart":"2026-03-16T00:00:00Z","ChargeCategory":"Usage","ChargePeriodStart":"2026-03-16T00:00:00Z","ChargePeriodEnd":"2026-03-17T00:00:00Z","ConsumedUnit":"Class A requests","ConsumedQuantity":1},
     {"ServiceName":"R2","BillingAccountId":"test","BillingPeriodStart":"2026-03-16T00:00:00Z","ChargeCategory":"Usage","ChargePeriodStart":"2026-03-16T00:00:00Z","ChargePeriodEnd":"2026-03-17T00:00:00Z","ConsumedUnit":"Class B requests","ConsumedQuantity":0}
   ]},
-  "completed_usage":{"success":true,"result":[
+  "completed_usage":{"success":true,"errors":null,"messages":null,"result":[
     {"ServiceName":"R2 Storage","BillingAccountId":"test","BillingPeriodStart":"2026-02-14T00:00:00Z","ChargeCategory":"Usage","ChargePeriodStart":"2026-02-14T00:00:00Z","ChargePeriodEnd":"2026-02-15T00:00:00Z","ConsumedUnit":"GB-months","ConsumedQuantity":7.99},
     {"ServiceName":"R2 Class A","BillingAccountId":"test","BillingPeriodStart":"2026-02-14T00:00:00Z","ChargeCategory":"Usage","ChargePeriodStart":"2026-03-15T00:00:00Z","ChargePeriodEnd":"2026-03-16T00:00:00Z","ConsumedUnit":"Requests","ConsumedQuantity":99},
     {"ServiceName":"R2 Class B","BillingAccountId":"test","BillingPeriodStart":"2026-02-14T00:00:00Z","ChargeCategory":"Usage","ChargePeriodStart":"2026-03-15T00:00:00Z","ChargePeriodEnd":"2026-03-16T00:00:00Z","ConsumedUnit":"Requests","ConsumedQuantity":66}
   ]},
-  "buckets":{"success":true,"result":{"buckets":[{"name":"backend-infrastructure"}]},"result_info":{"total_count":1}},
-  "bucket":{"success":true,"result":{"name":"backend-infrastructure","storage_class":"Standard"}},
-  "pages":[{"success":true,"result":[{"storage_class":"Standard"}],"result_info":{"is_truncated":false}}],
-  "managed":{"success":true,"result":{"enabled":false}},
-  "custom":{"success":true,"result":{"domains":[]}}
+  "buckets":{"success":true,"errors":[],"messages":[],"result":{"buckets":[{"name":"backend-infrastructure"}]},"result_info":{"total_count":1}},
+  "bucket":{"success":true,"errors":[],"messages":[],"result":{"name":"backend-infrastructure","storage_class":"Standard"}},
+  "pages":[{"success":true,"errors":[],"messages":[],"result":[{"storage_class":"Standard"}],"result_info":{"is_truncated":false}}],
+  "managed":{"success":true,"errors":[],"messages":[],"result":{"enabled":false}},
+  "custom":{"success":true,"errors":[],"messages":[],"result":{"domains":[]}}
 }

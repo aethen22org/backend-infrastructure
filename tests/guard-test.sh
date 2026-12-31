@@ -58,6 +58,8 @@ variant '.usage.result[1].ConsumedQuantity = 7.99999998 | .usage.result[2].Consu
   0 '.usage.storage.value == 7.99999999 and .usage.storage.percent < 80'
 variant '.usage.result[3].ConsumedQuantity = 800000' 1 '.reason == "allowance" and .usage.class_a.percent == 80'
 variant '.usage.result[4].ConsumedQuantity = 8000000' 1 '.reason == "allowance" and .usage.class_b.percent == 80'
+variant 'del(.info.messages)' 1 '.reason == "unverifiable_period"'
+variant '.info.result_info = {is_truncated:false,count:0}' 1 '.reason == "unverifiable_period"'
 variant '.info.result_info = {is_truncated:true,cursor:"hidden"}' 1 '.reason == "unverifiable_period"'
 variant '.info.result.subscriptions = []' 1 '.reason == "unverifiable_period"'
 variant '.info.result.subscriptions[0].end_timestamp = .now' 1 '.reason == "unverifiable_period"'
@@ -65,7 +67,11 @@ variant '.info.result.subscriptions += .info.result.subscriptions' 1 '.reason ==
 variant '.info.result.subscriptions += [(.info.result.subscriptions[0] | .billing_cycle_anchor_timestamp = "2026-01-16T00:00:00Z")]' 1 '.reason == "unverifiable_period"'
 variant '.info.result.subscriptions += [(.info.result.subscriptions[0] | .id = "old" | .end_timestamp = "2026-01-14T00:00:00Z")]' 1 '.reason == "unverifiable_period"'
 variant '.usage.result_info = {is_truncated:false,total_count:6}' 1 '.reason == "unverifiable_billing"'
-variant '.usage.result_info = {is_truncated:false,total_count:5}' 0 '.usage.storage.value == 3'
+variant '.usage.result_info = {is_truncated:false,page:1,total_pages:2}' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result_info = {is_truncated:false,page:2,total_pages:1}' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result_info = {is_truncated:false,page:1,total_pages:1,count:5,total_count:5}' 0 '.usage.storage.value == 3'
+variant 'del(.usage.errors)' 1 '.reason == "unverifiable_billing" and .usage == null'
+variant '.usage.errors = [{message:"hidden"}]' 1 '.reason == "unverifiable_billing"'
 variant 'del(.usage.result[1].ConsumedQuantity)' 1 '.reason == "unverifiable_billing"'
 variant '.usage.result[1].ConsumedQuantity = -1' 1 '.reason == "unverifiable_billing"'
 variant '.usage.result[1].ServiceFamilyName = "R2 Infrequent Access"' 1 '.reason == "unverifiable_billing"'
@@ -75,20 +81,40 @@ variant '.usage.result = []' 1 '.reason == "unverifiable_billing"'
 variant '.usage.success = false' 1 '.reason == "unverifiable_billing"'
 variant '.pages[1] = .pages[0]' 1 '.reason == "unverifiable_objects"'
 variant 'del(.pages[1].result_info.is_truncated)' 1 '.reason == "unverifiable_objects"'
+variant '.pages[1].result_info.delimited = ["hidden/"]' 1 '.reason == "unverifiable_objects" and .objects_standard == null'
 variant '.bucket.result.storage_class = "InfrequentAccess"' 1 '.bucket_standard == false and .reason == "storage_class"'
 variant '.custom.result.domains = [{"domain":"hidden.example.invalid","enabled":true}]' 0 '.remediation_required and .public_access.managed == false'
 variant 'del(.managed.result.enabled)' 1 '.reason == "unverifiable_domains"'
+variant '.managed.errors = null' 1 '.reason == "unverifiable_domains"'
+variant 'del(.custom.messages)' 1 '.reason == "unverifiable_domains"'
 
-# Exercise the exact jq decision from sync.yml without running workflow shell or Terraform.
-policy='' extracting=false
+# Exercise the exact jq filters without running workflow shell or Terraform.
+policy='' r2_result='' extracting=''
 while read -r line; do
   case $line in
-    'terraform show -json tfplan.backend | jq -e '*) extracting=true ;;
-    "' > /dev/null"*) if $extracting; then break; fi ;;
-    *) if $extracting; then policy+="$line "; fi ;;
+    'R2_RESULT: >-') extracting=r2 ;;
+    'steps:') extracting='' ;;
+    'terraform show -json tfplan.backend | jq -e '*) extracting=plan ;;
+    "' > /dev/null"*) if [[ $extracting == plan ]]; then break; fi ;;
+    *)
+      case $extracting in
+        r2) r2_result+="$line " ;;
+        plan) policy+="$line " ;;
+      esac ;;
   esac
 done < .github/workflows/sync.yml
-[[ -n $policy ]]
+[[ -n $r2_result && -n $policy ]]
+reply=$(jq -bce '.managed' "$fixtures/ok.json")
+jq -bcse "$r2_result" <<<"$reply" | jq -be '.enabled == false' >/dev/null
+for change in 'del(.errors)' '.messages = null' '.errors = [{message:"hidden"}]' '(.success = false), .'; do
+  invalid=$(jq -bce "$change" <<<"$reply")
+  if jq -bcse "$r2_result" <<<"$invalid" >/dev/null; then
+    printf 'FAIL accepted invalid R2 response: %s\n' "$change" >&2
+    exit 1
+  fi
+done
+printf 'PASS domain response policy: valid, incomplete, conflicting and multiple replies\n'
+
 plan() {
   local actions=$1 allow=$2 expected=$3 status=0
   jq -bcn --argjson actions "$actions" '{complete:true,errored:false,

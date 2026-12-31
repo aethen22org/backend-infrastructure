@@ -50,18 +50,24 @@ fetch() {
       if $field == "pages" then .pages[$index] else .[$field] end' <<<"$fixture"
   else
     request "$base/$path"
-  fi | jq -bcse '
-    if length == 1 and .[0].success == true and (.[0].errors == null or .[0].errors == [])
-      and .[0].result != null then .[0] else error("invalid response") end'
+  fi | jq -bcse --arg api "${path%%[/?]*}" '
+    # Billing permits explicit nulls; neither API permits omitted envelope fields.
+    select(length == 1) | .[0] |
+    select(.success == true and .result != null and has("errors") and has("messages") and
+      (.errors == [] or ($api == "billable-usage" and .errors == null)) and
+      ((.messages | type == "array") or ($api == "billable-usage" and .messages == null)))'
 }
 
 # Both billing endpoints must return a complete snapshot. Round-trip dates because
 # fromdateiso8601 can normalize an impossible day into the following month.
 billing_filters='
+  def matches_if_present($key; $expected): (has($key) | not) or .[$key] == $expected;
   def complete($rows):
-    .result_info == null or (.result_info |
+    ($rows | length) as $size |
+    (has("result_info") | not) or (.result_info |
       .is_truncated == false and (.cursor == null or .cursor == "") and
-      (.total_count == null or .total_count == ($rows | length)));
+      matches_if_present("page"; 1) and matches_if_present("total_pages"; 1) and
+      matches_if_present("count"; $size) and matches_if_present("total_count"; $size));
   def instant: sub("\\.0+Z$";"Z") as $s | ($s | fromdateiso8601) |
     if todateiso8601 == $s then . else error("timestamp") end;
 '
@@ -153,6 +159,8 @@ inspect_objects() {
   while :; do
     page=$(fetch pages "$bucket_path/objects?per_page=1000${cursor:+&cursor=$cursor}" "$index" |
       jq -bce 'select(.result | type == "array" and length > 0 and all(.[]; .storage_class | type == "string")) |
+        # A grouped prefix hides keys whose storage class has not been inspected.
+        select(.result_info | (has("delimited") | not) or .delimited == []) |
         {standard:all(.result[]; .storage_class == "Standard"), next:(.result_info |
           if .is_truncated == true then .cursor | if type == "string" and test("\\S") then @uri else error("cursor") end
           elif .is_truncated == false and (.cursor == null or .cursor == "") then ""

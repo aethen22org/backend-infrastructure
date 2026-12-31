@@ -27,6 +27,11 @@ jobs:
     env:
       TF_IN_AUTOMATION: '1'
       TF_INPUT: '0'
+      # Use jq -s: a second response must not mask an error in the first.
+      R2_RESULT: >-
+        select(length == 1) | .[0] |
+        select(.success == true and .errors == [] and (.messages | type == "array")) |
+        .result | select(type == "object")
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -126,21 +131,21 @@ jobs:
           domains="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$TF_VAR_bucket_name/domains"
           api() {
             printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" |
-              curl -qfsS --max-time 60 --header @- "$@"
+              curl -qfsS --max-time 60 --header @- "$@" | jq -cse "$R2_RESULT"
           }
           failed=0
           if ! api -X PUT --json '{"enabled":false}' "$domains/managed" |
-               jq -e '.success == true and .result.enabled == false' > /dev/null; then
+               jq -e '.enabled == false' > /dev/null; then
             echo '::error::Cannot pin managed access off. Keep enabled=false and check R2 settings (docs/ci.md).'
             failed=1
           fi
           names=$(api "$domains/custom" | jq -cer '
-            select(.success == true) | .result.domains | select(type == "array") |
+            .domains | select(type == "array") |
             map(.domain | if type == "string" and length <= 253 and
               test("^[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)+\\z") then . else error("invalid domain") end)')
           while IFS= read -r domain; do
             if ! api -X DELETE "$domains/custom/$domain" |
-                 jq -e --arg domain "$domain" '.success == true and .result.domain == $domain' > /dev/null; then
+                 jq -e --arg domain "$domain" '.domain == $domain' > /dev/null; then
               printf '::error::Run %s: detach %s in the R2 dashboard now (docs/ci.md).\n' "$GITHUB_RUN_ID" "$domain"
               failed=1
             fi
@@ -153,11 +158,12 @@ jobs:
           domains="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$TF_VAR_bucket_name/domains"
           check() {
             printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" |
-              curl -qfsS --max-time 60 --header @- "$domains/$1" | jq -e "$2" > /dev/null
+              curl -qfsS --max-time 60 --header @- "$domains/$1" |
+              jq -cse "$R2_RESULT" | jq -e "$2" > /dev/null
           }
           failed=0
-          check managed '.success == true and .result.enabled == false' || failed=1
-          check custom '.success == true and .result.domains == []' || failed=1
+          check managed '.enabled == false' || failed=1
+          check custom '.domains == []' || failed=1
           if (( failed )); then
             echo '::error::Private access not verified. Check both R2 dashboard settings (docs/ci.md).'
             exit 1

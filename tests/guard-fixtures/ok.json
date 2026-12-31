@@ -1,7 +1,7 @@
 {
   "now": "2026-01-26T14:00:00Z",
-  "info": {"success":true,"result":{"covered":true,"subscriptions":[{"id":"demo","start_timestamp":"2026-01-15T00:00:00Z","billing_cycle_anchor_timestamp":"2026-01-15T00:00:00Z"}]}},
-  "usage": {"success":true,"result":[
+  "info": {"success":true,"errors":[],"messages":[],"result":{"covered":true,"subscriptions":[{"id":"demo","start_timestamp":"2026-01-15T00:00:00Z","billing_cycle_anchor_timestamp":"2026-01-15T00:00:00Z"}]}},
+  "usage": {"success":true,"errors":[],"messages":[],"result":[
     {"ServiceName":"Workers Standard"},
     {"ServiceName":"R2 Standard Storage","BillingAccountId":"test","BillingPeriodStart":"2026-01-15T00:00:00Z","ChargeCategory":"Usage","ChargePeriodStart":"2026-01-15T00:00:00Z","ChargePeriodEnd":"2026-01-16T00:00:00Z","ConsumedUnit":"GB-months","ConsumedQuantity":2},
     {"ServiceName":"R2 Standard Storage","BillingAccountId":"test","BillingPeriodStart":"2026-01-15T00:00:00Z","ChargeCategory":"Usage","ChargePeriodStart":"2026-01-16T00:00:00Z","ChargePeriodEnd":"2026-01-17T00:00:00Z","ConsumedUnit":"GB-months","ConsumedQuantity":1},
@@ -9,12 +9,12 @@
     {"ServiceName":"R2 Class B Operations","BillingAccountId":"test","BillingPeriodStart":"2026-01-15T00:00:00Z","ChargeCategory":"Usage","ChargePeriodStart":"2026-01-15T00:00:00Z","ChargePeriodEnd":"2026-01-16T00:00:00Z","ConsumedUnit":"Count","ConsumedQuantity":7999999}
   ]},
   "analytics":{"data":{"viewer":{"accounts":[{"r2OperationsAdaptiveGroups":[{"sum":{"requests":90000000}}]}]}}},
-  "buckets":{"success":true,"result":{"buckets":[{"name":"backend-infrastructure"}]},"result_info":{"cursor":"next","total_count":2}},
-  "bucket":{"success":true,"result":{"name":"backend-infrastructure","storage_class":"Standard"}},
+  "buckets":{"success":true,"errors":[],"messages":[],"result":{"buckets":[{"name":"backend-infrastructure"}]},"result_info":{"cursor":"next","total_count":2}},
+  "bucket":{"success":true,"errors":[],"messages":[],"result":{"name":"backend-infrastructure","storage_class":"Standard"}},
   "pages":[
-    {"success":true,"result":[{"key":"hidden-key","storage_class":"Standard"}],"result_info":{"is_truncated":true,"cursor":"next/+="}},
-    {"success":true,"result":[{"storage_class":"Standard"}],"result_info":{"is_truncated":false}}
+    {"success":true,"errors":[],"messages":[],"result":[{"key":"hidden-key","storage_class":"Standard"}],"result_info":{"is_truncated":true,"cursor":"next/+="}},
+    {"success":true,"errors":[],"messages":[],"result":[{"storage_class":"Standard"}],"result_info":{"is_truncated":false,"delimited":[]}}
   ],
-  "managed":{"success":true,"result":{"enabled":false}},
-  "custom":{"success":true,"result":{"domains":[]}}
+  "managed":{"success":true,"errors":[],"messages":[],"result":{"enabled":false}},
+  "custom":{"success":true,"errors":[],"messages":[],"result":{"domains":[]}}
 }

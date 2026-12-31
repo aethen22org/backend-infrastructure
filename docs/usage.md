@@ -34,8 +34,9 @@ respond by enabling paid usage. See [R2 pricing](https://developers.cloudflare.c
    verify billing account and window, and sum `ConsumedQuantity` by `ConsumedUnit`
    and class. Add the decimal charges before computing percentages: ten rows of
    0.8 GB-months must stop at exactly 80%. Do not sum cumulative price fields.
-   Impossible charge dates, truncation or a mismatched reported row count
-   invalidate the snapshot. GB-months measure storage;
+   Impossible charge dates, multiple pages or a mismatched reported row count
+   invalidate the snapshot. Both billing endpoints must include `errors` and
+   `messages`, even when explicitly null. GB-months measure storage;
    request/count units need unambiguous Class A or B labels. Unknown units,
    missing dimensions, unreadable/partial responses or a different billing
    start stop the job. A measured zero is different from an absent row.
@@ -46,8 +47,9 @@ respond by enabling paid usage. See [R2 pricing](https://developers.cloudflare.c
    identifies the unverifiable stage; unavailable values are not substituted.
 4. Read `result_info.total_count` from the R2 buckets list. Check the target's
    own storage class and every object page (up to 1,000 objects per request).
-   Missing or repeated cursors on truncated pages, empty results or any storage
-   class other than Standard fail closed. Read managed and custom domains.
+   Missing or repeated cursors on truncated pages, grouped prefixes that hide
+   objects, empty results or any storage class other than Standard fail closed.
+   Read managed and custom domains.
    Public access or a remaining attachment requests [remediation](ci.md) without
    suppressing an independent billing or storage stop.
 
