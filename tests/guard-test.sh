@@ -43,6 +43,9 @@ jq -b 'del(.completed_usage.result[0].ChargeDescription)' "$fixtures/rollover.js
 check "$scratch/omitted.json" 1 '.reason == "unverifiable_billing" and .usage == null' --completed 2026-02-14
 jq -b '.completed_usage.result[0].ChargePeriodEnd = "2026-02-29T00:00:00Z"' "$fixtures/rollover.json" > "$scratch/date.json"
 check "$scratch/date.json" 1 '.reason == "unverifiable_billing" and .usage == null' --completed 2026-02-14
+jq -b '.completed_usage.result += [(.usage.result[1] | .ServiceName = "Workers Standard" | .ConsumedUnit = "Count")]' \
+  "$fixtures/rollover.json" > "$scratch/mixed-windows.json"
+check "$scratch/mixed-windows.json" 1 '.reason == "unverifiable_billing" and .usage == null' --completed 2026-02-14
 check "$fixtures/missing-usage.json" 1 '.reason == "unverifiable_billing" and .usage == null and .analytics.requests == 17'
 check "$fixtures/partial.json" 1 '.reason == "unverifiable_objects" and .objects_standard == null'
 check "$fixtures/public-access.json" 0 '.remediation_required and .public_access.managed and .public_access.custom'
@@ -60,6 +63,13 @@ variant '.pages[1].http_status = 206' 1 '.reason == "unverifiable_objects" and .
 variant '.custom.http_status = 307' 1 '.reason == "unverifiable_domains" and .public_access == null'
 variant '.analytics.http_status = 206' 0 '.analytics.requests == null and .usage.storage.value == 3'
 
+# Even an unrelated service must belong to this account and billing window.
+variant '.usage.result[0].BillingAccountId = "hidden"' 1 '.reason == "unverifiable_billing" and .usage == null'
+variant '.usage.result[0].SubscriptionId = "other"' 1 '.reason == "unverifiable_billing" and .usage == null'
+variant '.usage.result[0].BillingPeriodStart = "2026-01-01T00:00:00Z"' 1 '.reason == "unverifiable_billing"'
+variant 'del(.usage.result[0].ConsumedQuantity)' 1 '.reason == "unverifiable_billing" and .usage == null'
+variant 'del(.usage.result[0].ChargePeriodEnd)' 1 '.reason == "unverifiable_billing"'
+
 # A single misclassified request could leave the account just below the stop.
 variant '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 |
   .ServiceName = "Class A Operations" | del(.ChargeDescription))]' \
@@ -69,7 +79,7 @@ variant 'del(.usage.result[3].ChargeDescription)' 1 '.reason == "unverifiable_bi
 variant '.usage.result[3].ChargeDescription = ["Class B"]' 1 '.reason == "unverifiable_billing"'
 variant '.usage.result[3].ServiceFamilyName = false' 1 '.reason == "unverifiable_billing"'
 # V1 permits an explicit null description and implicit units on unrelated services.
-variant '.usage.result[0] |= (.ChargeDescription = null | .ConsumedUnit = "")' 0 '.usage.class_a.value == 799999'
+variant '.usage.result[0] |= (.SubscriptionId = null | .ChargeDescription = null | .ConsumedUnit = "")' 0 '.usage.class_a.value == 799999'
 variant '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 |
   .ServiceName = "Class A Operations" | .ChargeDescription = "R2 Class A Operations usage measured in Requests")]' \
   1 '.reason == "unverifiable_billing" and .usage == null'
@@ -115,6 +125,7 @@ variant 'del(.usage.result[1].ConsumedQuantity)' 1 '.reason == "unverifiable_bil
 variant '.usage.result[1].ConsumedQuantity = -1' 1 '.reason == "unverifiable_billing"'
 variant '.usage.result[1].ServiceFamilyName = "R2 Infrequent Access"' 1 '.reason == "unverifiable_billing"'
 variant '.usage.result[1].ConsumedUnit = "bytes"' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result[3].ConsumedUnit = ""' 1 '.reason == "unverifiable_billing"'
 variant '.usage.result[3].BillingPeriodStart = "2026-01-01T00:00:00Z"' 1 '.reason == "unverifiable_billing"'
 variant '.usage.result = []' 1 '.reason == "unverifiable_billing"'
 variant '.usage.success = false' 1 '.reason == "unverifiable_billing"'

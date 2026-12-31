@@ -154,13 +154,15 @@ billed() {
     ($period.start_at | instant) as $start | ($period.end_at | instant) as $end | ($now | instant) as $time |
     select(complete(.result)) |
     .result | select(type == "array" and length > 0) |
-    map(select(r2_charge) |
+    # A mixed account or period invalidates the snapshot, even on a non-R2 row.
+    map(
       (.ChargePeriodStart | instant) as $from | (.ChargePeriodEnd | instant) as $to |
       if .BillingAccountId != $account or (.SubscriptionId != null and .SubscriptionId != $sub) or
          (.BillingPeriodStart | instant) != $start or .ChargeCategory != "Usage" or
-         $from < $start or $from > $time or $to > $end or $from >= $to or (.ConsumedUnit | text | not) or
+         $from < $start or $from > $time or $to > $end or $from >= $to or
          (.ConsumedQuantity | type != "number" or (isfinite | not) or isnan or . < 0)
-      then error("incomplete charge") else {metric:metric, quantity:.ConsumedQuantity} end) |
+      then error("incomplete charge") else . end |
+      select(r2_charge) | {metric:metric, quantity:.ConsumedQuantity}) |
     {storage:dimension("storage";10), class_a:dimension("class_a";1000000), class_b:dimension("class_b";10000000)}'
 }
 
