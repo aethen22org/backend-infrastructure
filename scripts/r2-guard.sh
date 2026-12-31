@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# Read-only. Only the allowlisted report below may reach stdout or an artifact.
+set -euo pipefail
+shopt -s inherit_errexit
+export LC_ALL=C
+
+fixture='' completed='' stage=arguments
+period=null previous=null usage=null estimate=null count=null bucket_ok=null objects_ok=null public=null
+
+# Failures must still leave a usable report. Never echo curl, jq, object or API error text.
+finish() {
+  trap - EXIT
+  local report
+  report=$(jq -bcn --arg stage "$stage" --arg summary "$completed" \
+    --argjson period "${period:-null}" --argjson previous "${previous:-null}" \
+    --argjson usage "${usage:-null}" --argjson estimate "${estimate:-null}" \
+    --argjson count "${count:-null}" --argjson bucket "${bucket_ok:-null}" \
+    --argjson objects "${objects_ok:-null}" --argjson access "${public:-null}" '
+    {period: $period, usage: $usage} +
+    (if $summary != "" then {} else {
+      completed_period: $previous,
+      analytics: {source:"analytics-estimate", informational:true, requests:$estimate},
+      bucket_count: $count, bucket_standard: $bucket, objects_standard: $objects,
+      public_access: $access,
+      remediation_required: (if $access != null then $access.managed or $access.attached > 0 else null end)
+    } end) |
+    .reason = (if $stage != "verified" then "unverifiable_" + $stage
+      elif any($usage[]; .percent >= 80) then "allowance"
+      elif $summary == "" and ($bucket != true or $objects != true) then "storage_class"
+      elif .remediation_required then "public_access" else "within_limits" end) |
+    .verdict = (if .reason == "within_limits" or .reason == "public_access" then "pass" else "stop" end)
+  ' 2>/dev/null) || report='{"verdict":"stop","reason":"unverifiable_report"}'
+  printf '%s\n' "$report"
+  if [[ $stage == verified ]] && jq -e '.verdict == "pass"' <<<"$report" >/dev/null; then exit 0; fi
+  exit 1
+}
+trap finish EXIT
+
+# Send the bearer header on stdin, not on the command line. Do not follow redirects.
+request() {
+  printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" |
+    curl -q --fail --silent --connect-timeout 10 --max-time 60 --header @- "$@"
+}
+
+# Fixtures contain the same response envelopes as the live endpoints.
+fetch() {
+  local field=$1 path=$2 index=${3:-0}
+  if [[ -n $fixture ]]; then
+    jq -bce --arg field "$field" --argjson index "$index" '
+      if $field == "pages" then .pages[$index] else .[$field] end' <<<"$fixture"
+  else
+    request "$base/$path"
+  fi | jq -bcse '
+    if length == 1 and .[0].success == true and (.[0].errors == null or .[0].errors == [])
+      and .[0].result != null then .[0] else error("invalid response") end'
+}
+
+# Periods are half-open UTC intervals. Do not approximate the anchor by a month or a day of month.
+windows() {
+  jq -bce --arg now "$now" '
+    def instant: sub("\\.0+Z$";"Z") as $s | ($s | fromdateiso8601) |
+      if todateiso8601 == $s then . else error("timestamp") end;
+    def window($start): {start_at: ($start | todateiso8601), end_at: ($start + 2592000 | todateiso8601)} |
+      . + {start: .start_at[:10], end: .end_at[:10]};
+    ($now | instant) as $time | .result | select(.covered == true) | .subscriptions |
+    select(type == "array" and length > 0) |
+    select(all(.[]; (.id | type == "string" and length > 0) and (.start_timestamp | instant) <= $time and
+      (has("end_timestamp") == false or (.end_timestamp | instant) <= $time))) |
+    (map(.billing_cycle_anchor_timestamp | instant) | unique) as $anchors |
+    map(select(has("end_timestamp") | not)) | select(length == 1 and ($anchors | length) == 1) |
+    $anchors[0] as $anchor | select($anchor <= $time) |
+    ($time - (($time - $anchor) % 2592000)) as $start |
+    {subscription: .[0].id, current: window($start),
+     previous: (if $start > $anchor then window($start - 2592000) else null end)}'
+}
+
+# ConsumedQuantity is per charge period. Never add cumulative pricing quantities,
+# charge amounts, or sampled GraphQL requests to the billable dimensions.
+billed() {
+  jq -bce --argjson period "$period" --arg now "$now" --arg account "$account" --arg sub "$subscription" '
+    def text: type == "string" and test("\\S");
+    def metric:
+      (.ConsumedUnit | ascii_downcase) as $unit |
+      ([.ServiceName, .ChargeDescription, .ConsumedUnit] | join(" ") | ascii_downcase) as $label |
+      if $label | test("infrequent|\\bia\\b") then error("nonstandard")
+      elif $unit | test("^gb[- ]months?$") then "storage"
+      elif $unit | test("^(class[ -]?[ab] )?(operations?|requests?|count)$|^class[ -]?[ab]$") then
+        if ($label | test("\\bclass[ -]?a\\b")) and ($label | test("\\bclass[ -]?b\\b")) then error("ambiguous")
+        elif $label | test("\\bclass[ -]?a\\b") then "class_a"
+        elif $label | test("\\bclass[ -]?b\\b") then "class_b"
+        else error("request class") end
+      else error("unknown unit") end;
+    def dimension($key; $limit):
+      [.[] | select(.metric == $key) | .quantity] | if length == 0 then error("missing metric") else add end |
+      {source:"billing", value:., allowance:$limit, percent:(. * 100 / $limit)};
+    select(.result_info == null or (.result_info.is_truncated == false and (.result_info.cursor // "") == "")) |
+    .result | select(type == "array" and length > 0 and all(.[]; .ServiceName | text)) |
+    map(select([.ServiceFamilyName, .ServiceName] | join(" ") | test("\\br2\\b"; "i")) |
+      if .BillingAccountId != $account or (.SubscriptionId != null and .SubscriptionId != $sub) or
+         .BillingPeriodStart != $period.start_at or .ChargeCategory != "Usage" or
+         (.ChargePeriodStart | fromdateiso8601) < ($period.start_at | fromdateiso8601) or
+         (.ChargePeriodStart | fromdateiso8601) > ($now | fromdateiso8601) or
+         (.ChargePeriodEnd | fromdateiso8601) > ($period.end_at | fromdateiso8601) or
+         .ChargePeriodStart >= .ChargePeriodEnd or (.ConsumedUnit | text | not) or
+         (.ConsumedQuantity | type != "number" or (isfinite | not) or . < 0)
+      then error("incomplete charge") else {metric:metric, quantity:.ConsumedQuantity} end) |
+    {storage:dimension("storage";10), class_a:dimension("class_a";1000000), class_b:dimension("class_b";10000000)}'
+}
+
+# A query, never a mutation. Its absence, failure or value cannot change the gate.
+analytics() {
+  if [[ -n $fixture ]]; then
+    jq -bce '.analytics' <<<"$fixture"
+  else
+    local query
+    query=$(jq -bcn --arg id "$account" --argjson window "$period" --arg now "$now" '{
+      query:"query($id:string!, $start:Time, $end:Time){viewer{accounts(filter:{accountTag:$id}){r2OperationsAdaptiveGroups(limit:1,filter:{datetime_geq:$start,datetime_leq:$end}){sum{requests}}}}}",
+      variables:{id:$id,start:$window.start_at,end:$now}}')
+    request --json "$query" https://api.cloudflare.com/client/v4/graphql
+  fi | jq -bcse 'select(length == 1) | .[0] | select(.errors == null or .errors == []) |
+    .data.viewer.accounts[0].r2OperationsAdaptiveGroups[0].sum.requests | select(type == "number" and isfinite and . >= 0)'
+}
+
+inspect_objects() {
+  local page cursor='' seen='|' index=0 standard=true
+  while :; do
+    page=$(fetch pages "$bucket_path/objects?per_page=1000${cursor:+&cursor=$cursor}" "$index" |
+      jq -bce 'select(.result | type == "array" and length > 0 and all(.[]; .storage_class | type == "string")) |
+        {standard:all(.result[]; .storage_class == "Standard"), next:(.result_info |
+          if .is_truncated == true then .cursor | if type == "string" and test("\\S") then @uri else error("cursor") end
+          elif .is_truncated == false and (.cursor == null or .cursor == "") then ""
+          else error("truncation") end)}')
+    if [[ $(jq -br '.standard' <<<"$page") != true ]]; then standard=false; fi
+    cursor=$(jq -bre '.next' <<<"$page")
+    [[ -n $cursor ]] || break
+    [[ $seen != *"|$cursor|"* ]] || return 1
+    seen+="$cursor|"
+    index=$((index + 1))
+  done
+  objects_ok=$standard
+}
+
+collect() {
+  local bucket=${TF_VAR_bucket_name-backend-infrastructure} windows_json managed custom
+  if [[ ${1:-} == --fixture ]]; then
+    [[ $# -ge 2 && -f $2 ]] || return 1
+    fixture=$(jq -bcse 'select(length == 1) | .[0] | select(type == "object")' "$2")
+    now=$(jq -bre '.now' <<<"$fixture")
+    bucket=backend-infrastructure
+    account=test
+    shift 2
+  else
+    stage=credentials
+    account=${CLOUDFLARE_ACCOUNT_ID:-}
+    [[ $account =~ ^[0-9a-f]{32}$ && $bucket =~ ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$ && -n ${CLOUDFLARE_API_TOKEN:-} ]] || return 1
+    now=$(date -u +%FT%TZ)
+    base="https://api.cloudflare.com/client/v4/accounts/$account"
+  fi
+  if (( $# )); then
+    [[ $# == 2 && $1 == --completed && $2 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+    completed=$2
+  fi
+  stage=period
+  windows_json=$(fetch info billable-usage/info | windows)
+  subscription=$(jq -bre '.subscription' <<<"$windows_json")
+  period=$(jq -bce '.current' <<<"$windows_json")
+  previous=$(jq -bc '.previous' <<<"$windows_json")
+  if [[ -n $completed ]]; then
+    # Only the immediately preceding window is eligible for a historical report.
+    period=$(jq -bce --arg start "$completed" 'select(.start == $start)' <<<"$previous")
+    local last
+    last=$(jq -br '.end_at | fromdateiso8601 - 1 | todateiso8601[:10]' <<<"$period")
+    stage=billing
+    usage=$(fetch completed_usage "billable-usage?from=$completed&to=$last" | billed)
+  else
+    estimate=$(analytics) || estimate=null
+    stage=billing
+    usage=$(fetch usage billable-usage | billed)
+    stage=buckets
+    count=$(fetch buckets r2/buckets | jq -bce 'select(.result.buckets | type == "array" and length > 0) |
+      (.result.buckets | length) as $size | .result_info.total_count | select(type == "number" and isfinite and floor == . and . >= $size)')
+    bucket_path="r2/buckets/$bucket"
+    bucket_ok=$(fetch bucket "$bucket_path" | jq -bc --arg name "$bucket" '.result |
+      if .name == $name and (.storage_class | type == "string") then .storage_class == "Standard" else error("bucket") end')
+    stage=objects
+    inspect_objects
+    stage=domains
+    managed=$(fetch managed "$bucket_path/domains/managed" | jq -bc '.result.enabled | if type == "boolean" then . else error("managed") end')
+    custom=$(fetch custom "$bucket_path/domains/custom" | jq -bce '.result.domains |
+      select(type == "array" and all(.[]; (.enabled | type == "boolean") and (.domain | type == "string" and length > 0))) |
+      {attached:length,custom:any(.[]; .enabled)}')
+    public=$(jq -bc --argjson managed "$managed" '. + {managed:$managed}' <<<"$custom")
+  fi
+  stage=verified
+}
+
+collect "$@" 2>/dev/null

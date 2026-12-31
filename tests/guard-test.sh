@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+fixtures=tests/guard-fixtures
+scratch=$(mktemp -d tests/guard-test.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+export scratch
+# Even an optional analytics fetch must not leave the machine in fixture mode.
+unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
+curl() { touch "$scratch/network"; return 90; }
+export -f curl
+
+check() {
+  local file=$1 expected=$2 assertion=$3 output status=0
+  shift 3
+  output=$(bash scripts/r2-guard.sh --fixture "$file" "$@") || status=$?
+  if [[ $status != "$expected" || -e $scratch/network ]] ||
+     ! jq -bse --argjson status "$status" 'length == 1 and
+       (.[0].verdict == (if $status == 0 then "pass" else "stop" end)) and
+       (tostring | test("hidden|BillingAccountId|demo|next/|example.invalid|test") | not)' <<<"$output" >/dev/null ||
+     ! jq -be "$assertion" <<<"$output" >/dev/null; then
+    printf 'FAIL %s: expected exit %s and %s; got %s: %s\n' "$file" "$expected" "$assertion" "$status" "$output" >&2
+    exit 1
+  fi
+  printf 'PASS %s: exit %s (%s)\n' "${file##*/}" "$status" "$assertion"
+}
+
+check "$fixtures/ok.json" 0 '
+  .period.start == "2026-01-15" and .period.end == "2026-02-14" and .completed_period == null and
+  all(.usage[]; .source == "billing") and .usage.storage.value == 3 and .usage.storage.percent == 30 and
+  .usage.class_a.value == 799999 and .usage.class_b.value == 7999999 and .bucket_count == 2 and
+  .analytics.source == "analytics-estimate" and .analytics.informational and .analytics.requests == 90000000 and
+  .objects_standard and .bucket_standard and .remediation_required == false'
+check "$fixtures/boundary-80.json" 1 '.reason == "allowance" and .usage.storage.percent == 80'
+check "$fixtures/rollover.json" 0 '
+  .period.start == "2026-03-16" and .period.end == "2026-04-15" and .usage.class_a.value == 1 and
+  .completed_period.start == "2026-02-14" and .completed_period.end == .period.start'
+check "$fixtures/rollover.json" 0 '.period.start == "2026-02-14" and .usage.class_a.value == 99 and .usage.storage.value == 7.99' --completed 2026-02-14
+check "$fixtures/rollover.json" 1 '.reason == "unverifiable_period"' --completed 2026-02-01
+check "$fixtures/missing-usage.json" 1 '.reason == "unverifiable_billing" and .usage == null and .analytics.requests == 17'
+check "$fixtures/partial.json" 1 '.reason == "unverifiable_objects" and .objects_standard == null'
+check "$fixtures/public-access.json" 0 '.remediation_required and .public_access.managed and .public_access.custom'
+check "$fixtures/storage-class.json" 1 '.reason == "storage_class" and .bucket_standard and .objects_standard == false'
+
+# Perturb one field at a time; a malformed row must not be silently dropped.
+variant() {
+  jq -b "$1" "$fixtures/ok.json" > "$scratch/case.json"
+  check "$scratch/case.json" "$2" "$3"
+}
+variant '.usage.result[3].ConsumedQuantity = 800000' 1 '.reason == "allowance" and .usage.class_a.percent == 80'
+variant '.usage.result[4].ConsumedQuantity = 8000000' 1 '.reason == "allowance" and .usage.class_b.percent == 80'
+variant '.info.result.subscriptions = []' 1 '.reason == "unverifiable_period"'
+variant '.info.result.subscriptions[0].end_timestamp = .now' 1 '.reason == "unverifiable_period"'
+variant '.info.result.subscriptions += .info.result.subscriptions' 1 '.reason == "unverifiable_period"'
+variant '.info.result.subscriptions += [(.info.result.subscriptions[0] | .billing_cycle_anchor_timestamp = "2026-01-16T00:00:00Z")]' 1 '.reason == "unverifiable_period"'
+variant 'del(.usage.result[1].ConsumedQuantity)' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result[1].ConsumedUnit = "bytes"' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result[3].BillingPeriodStart = "2026-01-01T00:00:00Z"' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result = []' 1 '.reason == "unverifiable_billing"'
+variant '.usage.success = false' 1 '.reason == "unverifiable_billing"'
+variant '.pages[1] = .pages[0]' 1 '.reason == "unverifiable_objects"'
+variant 'del(.pages[1].result_info.is_truncated)' 1 '.reason == "unverifiable_objects"'
+variant '.bucket.result.storage_class = "InfrequentAccess"' 1 '.bucket_standard == false and .reason == "storage_class"'
+variant '.custom.result.domains = [{"domain":"hidden.example.invalid","enabled":true}]' 0 '.remediation_required and .public_access.managed == false'
+variant 'del(.managed.result.enabled)' 1 '.reason == "unverifiable_domains"'
+
+# Exercise the exact jq decision from sync.yml without running workflow shell or Terraform.
+policy='' extracting=false
+while read -r line; do
+  case $line in
+    'terraform show -json tfplan.backend | jq -e '*) extracting=true ;;
+    "' > /dev/null"*) if $extracting; then break; fi ;;
+    *) if $extracting; then policy+="$line "; fi ;;
+  esac
+done < .github/workflows/sync.yml
+[[ -n $policy ]]
+plan() {
+  local actions=$1 allow=$2 expected=$3 status=0
+  jq -bcn --argjson actions "$actions" '{complete:true,errored:false,
+    prior_state:{values:{root_module:{resources:[{address:"cloudflare_r2_bucket.backend",values:{id:"fixture"}}]}}},
+    resource_changes:[{change:{actions:$actions}}]}' |
+    jq -e --arg allow "$allow" --arg bucket fixture "$policy" >/dev/null || status=$?
+  [[ $status == "$expected" ]] || { printf 'FAIL plan %s allow=%s: %s\n' "$actions" "$allow" "$status" >&2; exit 1; }
+}
+plan '["update"]' false 0
+plan '["delete"]' false 1
+plan '["create","delete"]' false 1
+plan '["delete","create"]' false 1
+plan '["delete"]' true 0
+plan '[]' true 1
+printf 'PASS saved-plan policy: update, delete, both replacement orders, override, malformed change\n'
