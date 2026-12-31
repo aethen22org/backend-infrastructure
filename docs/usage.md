@@ -30,9 +30,11 @@ respond by enabling paid usage. See [R2 pricing](https://developers.cloudflare.c
    The interval includes its start and excludes `start + D`. These are **not**
    calendar months. Future anchors, unsupported timestamps and ambiguity stop sync.
 2. Get [`/accounts/{account_id}/billable-usage`](https://developers.cloudflare.com/api/billing/usage/methods/get-v1/)
-   **without query parameters** for the current period. Select R2 service rows,
-   verify billing account and window, and sum `ConsumedQuantity` by `ConsumedUnit`
-   and class. Add the decimal charges before computing percentages: ten rows of
+   **without query parameters** for the current period. Require a service name
+   on every row. If only the description or unit mentions R2, stop: neither
+   `ServiceName` nor `ServiceFamilyName` confirms which service to charge.
+   For R2 rows, verify the account and window and sum `ConsumedQuantity` by
+   `ConsumedUnit` and class. Add charges before computing percentages: ten rows of
    0.8 GB-months must stop at exactly 80%. Do not sum cumulative price fields.
    Impossible charge dates, multiple pages or a mismatched reported row count
    invalidate the snapshot. Both billing endpoints must include `errors` and

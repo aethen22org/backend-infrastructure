@@ -50,6 +50,16 @@ variant() {
   check "$scratch/case.json" "$2" "$3"
 }
 # A single misclassified request could leave the account just below the stop.
+variant '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 |
+  .ServiceName = "Class A Operations" | .ChargeDescription = "R2 Class A Operations usage measured in Requests")]' \
+  1 '.reason == "unverifiable_billing" and .usage == null'
+variant '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 |
+  .ServiceName = "Class A Operations" | .ConsumedUnit = "R2 Requests")]' \
+  1 '.reason == "unverifiable_billing" and .usage == null'
+variant '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 |
+  .ServiceName = "Class A Operations" | .ServiceFamilyName = "R2")]' \
+  1 '.reason == "allowance" and .usage.class_a.value == 800000'
+variant 'del(.usage.result[0].ServiceName)' 1 '.reason == "unverifiable_billing"'
 variant '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 | .ConsumedUnit = "GB-months")]' \
   1 '.reason == "unverifiable_billing" and .usage == null'
 variant '.usage.result[4].ChargeDescription = "R2 usage measured in GB-months"' \

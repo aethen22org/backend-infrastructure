@@ -96,6 +96,14 @@ windows() {
 billed() {
   jq -bce --argjson period "$period" --arg now "$now" --arg account "$account" --arg sub "$subscription" "$billing_filters"'
     def text: type == "string" and test("\\S");
+    # Only service fields establish attribution. A conflicting hint in the
+    # description or unit makes it unsafe to discard the row as unrelated.
+    def mentions_r2: . != null and test("\\br2\\b"; "i");
+    def r2_charge:
+      if (.ServiceName | text | not) then error("missing service")
+      elif (.ServiceName | mentions_r2) or (.ServiceFamilyName | mentions_r2) then true
+      elif (.ChargeDescription | mentions_r2) or (.ConsumedUnit | mentions_r2) then error("ambiguous R2 service")
+      else false end;
     def metric:
       (.ConsumedUnit | ascii_downcase) as $unit |
       ([.ServiceFamilyName, .ServiceName, .ChargeDescription, .ConsumedUnit] | join(" ") | ascii_downcase) as $label |
@@ -131,8 +139,8 @@ billed() {
       {source:"billing", value:., allowance:$limit, percent:(. * 100 / $limit)};
     ($period.start_at | instant) as $start | ($period.end_at | instant) as $end | ($now | instant) as $time |
     select(complete(.result)) |
-    .result | select(type == "array" and length > 0 and all(.[]; .ServiceName | text)) |
-    map(select([.ServiceFamilyName, .ServiceName] | join(" ") | test("\\br2\\b"; "i")) |
+    .result | select(type == "array" and length > 0) |
+    map(select(r2_charge) |
       (.ChargePeriodStart | instant) as $from | (.ChargePeriodEnd | instant) as $to |
       if .BillingAccountId != $account or (.SubscriptionId != null and .SubscriptionId != $sub) or
          (.BillingPeriodStart | instant) != $start or .ChargeCategory != "Usage" or
