@@ -35,16 +35,18 @@ Partial Content and redirects even if the body contains a success response.
 2. Get [`/accounts/{account_id}/billable-usage`](https://developers.cloudflare.com/api/billing/usage/methods/get-v1/)
    **without query parameters** for the current period. For both current and
    completed periods, verify every row against the account, subscription (when
-   supplied) and billing window. A charge from another period or a missing
-   quantity invalidates the whole response, even for another service.
+   supplied) and billing window. Require all 23 mandatory fields in the
+   [v1 `billable-usage-api_usage_record` schema](https://github.com/cloudflare/api-schemas/blob/490dda2e068126589d065c5746aaf0315f97ff10/openapi.json),
+   even for other services. An explicit null account name or description is
+   valid; an omitted field is not. V1 reports usage, not corrections, so
+   `ChargeClass` must be present and null. Pricing quantities and costs must
+   have the expected numeric types but never count toward an allowance.
    Identify R2 using `ServiceName`, `ConsumedUnit`, `ChargeDescription` and,
-   when present, `ServiceFamilyName`. An explicit null description is valid in
-   the v1 response; an omitted description could hide an R2 charge and stops
-   the guard. If only the description or unit mentions R2, stop: neither
-   service field confirms which service to charge.
+   when present, `ServiceFamilyName`. If only the description or unit mentions
+   R2, stop: neither service field confirms which service to charge.
    Sum `ConsumedQuantity` only for R2 rows, grouped by
    `ConsumedUnit` and class. Add charges before computing percentages: ten rows of
-   0.8 GB-months must stop at exactly 80%. Do not sum cumulative price fields.
+   0.8 GB-months must stop at exactly 80%.
    Impossible charge dates, multiple pages or a mismatched reported row count
    invalidate the snapshot. Both billing endpoints must include `errors` and
    `messages`, even when explicitly null. GB-months measure storage;
