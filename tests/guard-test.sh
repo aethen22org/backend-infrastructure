@@ -39,6 +39,8 @@ check "$fixtures/rollover.json" 0 '.period.start == "2026-02-14" and .usage.clas
 check "$fixtures/rollover.json" 1 '.reason == "unverifiable_period"' --completed 2026-02-01
 jq -b '.completed_usage.http_status = 206' "$fixtures/rollover.json" > "$scratch/partial-summary.json"
 check "$scratch/partial-summary.json" 1 '.reason == "unverifiable_billing" and .usage == null' --completed 2026-02-14
+jq -b 'del(.completed_usage.result[0].ChargeDescription)' "$fixtures/rollover.json" > "$scratch/omitted.json"
+check "$scratch/omitted.json" 1 '.reason == "unverifiable_billing" and .usage == null' --completed 2026-02-14
 jq -b '.completed_usage.result[0].ChargePeriodEnd = "2026-02-29T00:00:00Z"' "$fixtures/rollover.json" > "$scratch/date.json"
 check "$scratch/date.json" 1 '.reason == "unverifiable_billing" and .usage == null' --completed 2026-02-14
 check "$fixtures/missing-usage.json" 1 '.reason == "unverifiable_billing" and .usage == null and .analytics.requests == 17'
@@ -59,6 +61,15 @@ variant '.custom.http_status = 307' 1 '.reason == "unverifiable_domains" and .pu
 variant '.analytics.http_status = 206' 0 '.analytics.requests == null and .usage.storage.value == 3'
 
 # A single misclassified request could leave the account just below the stop.
+variant '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 |
+  .ServiceName = "Class A Operations" | del(.ChargeDescription))]' \
+  1 '.reason == "unverifiable_billing" and .usage == null'
+variant 'del(.usage.result[0].ConsumedUnit)' 1 '.reason == "unverifiable_billing" and .usage == null'
+variant 'del(.usage.result[3].ChargeDescription)' 1 '.reason == "unverifiable_billing" and .usage == null'
+variant '.usage.result[3].ChargeDescription = ["Class B"]' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result[3].ServiceFamilyName = false' 1 '.reason == "unverifiable_billing"'
+# V1 permits an explicit null description and implicit units on unrelated services.
+variant '.usage.result[0] |= (.ChargeDescription = null | .ConsumedUnit = "")' 0 '.usage.class_a.value == 799999'
 variant '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 |
   .ServiceName = "Class A Operations" | .ChargeDescription = "R2 Class A Operations usage measured in Requests")]' \
   1 '.reason == "unverifiable_billing" and .usage == null'

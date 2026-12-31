@@ -33,9 +33,12 @@ Partial Content and redirects even if the body contains a success response.
    The interval includes its start and excludes `start + D`. These are **not**
    calendar months. Future anchors, unsupported timestamps and ambiguity stop sync.
 2. Get [`/accounts/{account_id}/billable-usage`](https://developers.cloudflare.com/api/billing/usage/methods/get-v1/)
-   **without query parameters** for the current period. Require a service name
-   on every row. If only the description or unit mentions R2, stop: neither
-   `ServiceName` nor `ServiceFamilyName` confirms which service to charge.
+   **without query parameters** for the current period. Before excluding any
+   row, check `ServiceName`, `ConsumedUnit`, `ChargeDescription` and, when
+   present, `ServiceFamilyName`. An explicit null description is valid in
+   the v1 response; an omitted description could hide an R2 charge and stops
+   the guard. If only the description or unit mentions R2, stop: neither
+   service field confirms which service to charge.
    For R2 rows, verify the account and window and sum `ConsumedQuantity` by
    `ConsumedUnit` and class. Add charges before computing percentages: ten rows of
    0.8 GB-months must stop at exactly 80%. Do not sum cumulative price fields.
