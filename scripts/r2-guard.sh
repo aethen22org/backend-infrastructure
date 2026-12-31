@@ -99,13 +99,15 @@ billed() {
     def metric:
       (.ConsumedUnit | ascii_downcase) as $unit |
       ([.ServiceFamilyName, .ServiceName, .ChargeDescription, .ConsumedUnit] | join(" ") | ascii_downcase) as $label |
+      ($label | test("\\bclass[ -]?a\\b")) as $class_a |
+      ($label | test("\\bclass[ -]?b\\b")) as $class_b |
       if $label | test("infrequent|\\bia\\b") then error("nonstandard")
+      # Never move a request charge into storage (or vice versa) on conflicting evidence.
+      elif ($class_a or $class_b) and ($label | test("\\bgb[- ]months?\\b")) then error("conflicting units")
       elif $unit | test("^gb[- ]months?$") then "storage"
       elif $unit | test("^(class[ -]?[ab] )?(operations?|requests?|count)$|^class[ -]?[ab]$") then
-        if ($label | test("\\bclass[ -]?a\\b")) and ($label | test("\\bclass[ -]?b\\b")) then error("ambiguous")
-        elif $label | test("\\bclass[ -]?a\\b") then "class_a"
-        elif $label | test("\\bclass[ -]?b\\b") then "class_b"
-        else error("request class") end
+        if $class_a == $class_b then error("missing or ambiguous request class")
+        elif $class_a then "class_a" else "class_b" end
       else error("unknown unit") end;
     # jq add rounds after each charge: ten 0.8 rows can pass the 8 GB-month stop.
     # Align decimal digits by place, carry once, then convert the total to a number.

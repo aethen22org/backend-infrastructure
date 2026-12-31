@@ -37,9 +37,11 @@ respond by enabling paid usage. See [R2 pricing](https://developers.cloudflare.c
    Impossible charge dates, multiple pages or a mismatched reported row count
    invalidate the snapshot. Both billing endpoints must include `errors` and
    `messages`, even when explicitly null. GB-months measure storage;
-   request/count units need unambiguous Class A or B labels. Unknown units,
-   missing dimensions, unreadable/partial responses or a different billing
-   start stop the job. A measured zero is different from an absent row.
+   request/count units need unambiguous Class A or B labels. If one row names
+   both a request class and GB-months, the guard stops rather than guessing
+   which allowance to charge. Unknown units, missing dimensions, partial or
+   unreadable responses and a different billing start also stop the job.
+   A measured zero is different from an absent row.
 3. Each dimension reports `source: billing`, value, allowance and percent.
    A separate account-wide GraphQL operations estimate is labeled
    `source: analytics-estimate`, `informational: true`. It may be null. It can

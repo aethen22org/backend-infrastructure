@@ -49,6 +49,15 @@ variant() {
   jq -b "$1" "$fixtures/ok.json" > "$scratch/case.json"
   check "$scratch/case.json" "$2" "$3"
 }
+# A single misclassified request could leave the account just below the stop.
+variant '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 | .ConsumedUnit = "GB-months")]' \
+  1 '.reason == "unverifiable_billing" and .usage == null'
+variant '.usage.result[4].ChargeDescription = "R2 usage measured in GB-months"' \
+  1 '.reason == "unverifiable_billing" and .usage == null'
+variant '.usage.result[3].ConsumedUnit = "Class B requests"' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result[3].ServiceName = "R2"' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result[3] |= (.ServiceName = "R2" | .ChargeDescription = "Class A operations")' \
+  0 '.usage.class_a.value == 799999'
 # Test the aggregate, not just a single charge already at the boundary.
 variant '.usage.result |= (.[1] as $row | [range(10) | $row + {ConsumedQuantity:0.8}] + .[3:])' \
   1 '.reason == "allowance" and .usage.storage.value == 8 and .usage.storage.percent == 80'
