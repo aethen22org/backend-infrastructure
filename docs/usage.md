@@ -32,7 +32,10 @@ respond by enabling paid usage. See [R2 pricing](https://developers.cloudflare.c
 2. Get [`/accounts/{account_id}/billable-usage`](https://developers.cloudflare.com/api/billing/usage/methods/get-v1/)
    **without query parameters** for the current period. Select R2 service rows,
    verify billing account and window, and sum `ConsumedQuantity` by `ConsumedUnit`
-   and class. Do not sum cumulative price fields. GB-months measure storage;
+   and class. Add the decimal charges before computing percentages: ten rows of
+   0.8 GB-months must stop at exactly 80%. Do not sum cumulative price fields.
+   Impossible charge dates, truncation or a mismatched reported row count
+   invalidate the snapshot. GB-months measure storage;
    request/count units need unambiguous Class A or B labels. Unknown units,
    missing dimensions, unreadable/partial responses or a different billing
    start stop the job. A measured zero is different from an absent row.

@@ -72,7 +72,8 @@ jobs:
           bash scripts/r2-guard.sh --completed "$START" > summary.json || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
           # Never mark an unavailable period as reported; retry it on the next run.
-          jq -e --arg start "$START" '.period.start == $start and .usage != null' summary.json > /dev/null
+          jq -e --arg start "$START" '.period.start == $start and .usage != null and
+            (.reason == "within_limits" or .reason == "allowance")' summary.json > /dev/null
       - name: Upload only the completed period summary
         if: steps.rollover.outputs.start != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

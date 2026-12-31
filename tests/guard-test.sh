@@ -37,6 +37,8 @@ check "$fixtures/rollover.json" 0 '
   .completed_period.start == "2026-02-14" and .completed_period.end == .period.start'
 check "$fixtures/rollover.json" 0 '.period.start == "2026-02-14" and .usage.class_a.value == 99 and .usage.storage.value == 7.99' --completed 2026-02-14
 check "$fixtures/rollover.json" 1 '.reason == "unverifiable_period"' --completed 2026-02-01
+jq -b '.completed_usage.result[0].ChargePeriodEnd = "2026-02-29T00:00:00Z"' "$fixtures/rollover.json" > "$scratch/date.json"
+check "$scratch/date.json" 1 '.reason == "unverifiable_billing" and .usage == null' --completed 2026-02-14
 check "$fixtures/missing-usage.json" 1 '.reason == "unverifiable_billing" and .usage == null and .analytics.requests == 17'
 check "$fixtures/partial.json" 1 '.reason == "unverifiable_objects" and .objects_standard == null'
 check "$fixtures/public-access.json" 0 '.remediation_required and .public_access.managed and .public_access.custom'
@@ -47,13 +49,26 @@ variant() {
   jq -b "$1" "$fixtures/ok.json" > "$scratch/case.json"
   check "$scratch/case.json" "$2" "$3"
 }
+# Test the aggregate, not just a single charge already at the boundary.
+variant '.usage.result |= (.[1] as $row | [range(10) | $row + {ConsumedQuantity:0.8}] + .[3:])' \
+  1 '.reason == "allowance" and .usage.storage.value == 8 and .usage.storage.percent == 80'
+variant '.usage.result |= (.[1] as $row | [[0.1,4.1,3.8][] | $row + {ConsumedQuantity:.}] + .[3:])' \
+  1 '.reason == "allowance" and .usage.storage.value == 8 and .usage.storage.percent == 80'
+variant '.usage.result[1].ConsumedQuantity = 7.99999998 | .usage.result[2].ConsumedQuantity = 1e-8' \
+  0 '.usage.storage.value == 7.99999999 and .usage.storage.percent < 80'
 variant '.usage.result[3].ConsumedQuantity = 800000' 1 '.reason == "allowance" and .usage.class_a.percent == 80'
 variant '.usage.result[4].ConsumedQuantity = 8000000' 1 '.reason == "allowance" and .usage.class_b.percent == 80'
+variant '.info.result_info = {is_truncated:true,cursor:"hidden"}' 1 '.reason == "unverifiable_period"'
 variant '.info.result.subscriptions = []' 1 '.reason == "unverifiable_period"'
 variant '.info.result.subscriptions[0].end_timestamp = .now' 1 '.reason == "unverifiable_period"'
 variant '.info.result.subscriptions += .info.result.subscriptions' 1 '.reason == "unverifiable_period"'
 variant '.info.result.subscriptions += [(.info.result.subscriptions[0] | .billing_cycle_anchor_timestamp = "2026-01-16T00:00:00Z")]' 1 '.reason == "unverifiable_period"'
+variant '.info.result.subscriptions += [(.info.result.subscriptions[0] | .id = "old" | .end_timestamp = "2026-01-14T00:00:00Z")]' 1 '.reason == "unverifiable_period"'
+variant '.usage.result_info = {is_truncated:false,total_count:6}' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result_info = {is_truncated:false,total_count:5}' 0 '.usage.storage.value == 3'
 variant 'del(.usage.result[1].ConsumedQuantity)' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result[1].ConsumedQuantity = -1' 1 '.reason == "unverifiable_billing"'
+variant '.usage.result[1].ServiceFamilyName = "R2 Infrequent Access"' 1 '.reason == "unverifiable_billing"'
 variant '.usage.result[1].ConsumedUnit = "bytes"' 1 '.reason == "unverifiable_billing"'
 variant '.usage.result[3].BillingPeriodStart = "2026-01-01T00:00:00Z"' 1 '.reason == "unverifiable_billing"'
 variant '.usage.result = []' 1 '.reason == "unverifiable_billing"'

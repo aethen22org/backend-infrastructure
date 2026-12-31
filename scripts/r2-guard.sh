@@ -55,17 +55,28 @@ fetch() {
       and .[0].result != null then .[0] else error("invalid response") end'
 }
 
+# Both billing endpoints must return a complete snapshot. Round-trip dates because
+# fromdateiso8601 can normalize an impossible day into the following month.
+billing_filters='
+  def complete($rows):
+    .result_info == null or (.result_info |
+      .is_truncated == false and (.cursor == null or .cursor == "") and
+      (.total_count == null or .total_count == ($rows | length)));
+  def instant: sub("\\.0+Z$";"Z") as $s | ($s | fromdateiso8601) |
+    if todateiso8601 == $s then . else error("timestamp") end;
+'
+
 # Periods are half-open UTC intervals. Do not approximate the anchor by a month or a day of month.
 windows() {
-  jq -bce --arg now "$now" '
-    def instant: sub("\\.0+Z$";"Z") as $s | ($s | fromdateiso8601) |
-      if todateiso8601 == $s then . else error("timestamp") end;
+  jq -bce --arg now "$now" "$billing_filters"'
     def window($start): {start_at: ($start | todateiso8601), end_at: ($start + 2592000 | todateiso8601)} |
       . + {start: .start_at[:10], end: .end_at[:10]};
+    select(complete(.result.subscriptions)) |
     ($now | instant) as $time | .result | select(.covered == true) | .subscriptions |
     select(type == "array" and length > 0) |
-    select(all(.[]; (.id | type == "string" and length > 0) and (.start_timestamp | instant) <= $time and
-      (has("end_timestamp") == false or (.end_timestamp | instant) <= $time))) |
+    select(all(.[]; (.start_timestamp | instant) as $start |
+      (.id | type == "string" and test("\\S")) and $start <= $time and
+      (has("end_timestamp") == false or (.end_timestamp | instant | . >= $start and . <= $time)))) |
     (map(.billing_cycle_anchor_timestamp | instant) | unique) as $anchors |
     map(select(has("end_timestamp") | not)) | select(length == 1 and ($anchors | length) == 1) |
     $anchors[0] as $anchor | select($anchor <= $time) |
@@ -77,11 +88,11 @@ windows() {
 # ConsumedQuantity is per charge period. Never add cumulative pricing quantities,
 # charge amounts, or sampled GraphQL requests to the billable dimensions.
 billed() {
-  jq -bce --argjson period "$period" --arg now "$now" --arg account "$account" --arg sub "$subscription" '
+  jq -bce --argjson period "$period" --arg now "$now" --arg account "$account" --arg sub "$subscription" "$billing_filters"'
     def text: type == "string" and test("\\S");
     def metric:
       (.ConsumedUnit | ascii_downcase) as $unit |
-      ([.ServiceName, .ChargeDescription, .ConsumedUnit] | join(" ") | ascii_downcase) as $label |
+      ([.ServiceFamilyName, .ServiceName, .ChargeDescription, .ConsumedUnit] | join(" ") | ascii_downcase) as $label |
       if $label | test("infrequent|\\bia\\b") then error("nonstandard")
       elif $unit | test("^gb[- ]months?$") then "storage"
       elif $unit | test("^(class[ -]?[ab] )?(operations?|requests?|count)$|^class[ -]?[ab]$") then
@@ -90,19 +101,35 @@ billed() {
         elif $label | test("\\bclass[ -]?b\\b") then "class_b"
         else error("request class") end
       else error("unknown unit") end;
+    # jq add rounds after each charge: ten 0.8 rows can pass the 8 GB-month stop.
+    # Align decimal digits by place, carry once, then convert the total to a number.
+    def decimal_total:
+      map(select(. > 0) | tostring | ascii_downcase | split("e") |
+        (.[0] | split(".")) as $parts |
+        {digits:($parts | join("") | explode | reverse),
+         places:(($parts[1] | length) - ((.[1] // "0") | tonumber))}) as $terms |
+      ([0, $terms[].places] | max) as $scale |
+      if $scale > 324 then error("unsupported precision") else . end |
+      reduce $terms[] as $n ([0];
+        reduce range($n.digits | length) as $i (.;
+          .[$scale - $n.places + $i] += ($n.digits[$i] - 48))) |
+      reduce .[] as $digit ({carry:0, digits:""};
+        (.carry + ($digit // 0)) as $d |
+        {carry:($d / 10 | floor), digits:(($d % 10 | tostring) + .digits)}) |
+      (((.carry | tostring) + .digits | sub("^0+(?=.)";"")) + "e-" + ($scale | tostring) | tonumber);
     def dimension($key; $limit):
-      [.[] | select(.metric == $key) | .quantity] | if length == 0 then error("missing metric") else add end |
+      [.[] | select(.metric == $key) | .quantity] |
+      if length == 0 then error("missing metric") else decimal_total end |
       {source:"billing", value:., allowance:$limit, percent:(. * 100 / $limit)};
-    select(.result_info == null or (.result_info.is_truncated == false and (.result_info.cursor // "") == "")) |
+    ($period.start_at | instant) as $start | ($period.end_at | instant) as $end | ($now | instant) as $time |
+    select(complete(.result)) |
     .result | select(type == "array" and length > 0 and all(.[]; .ServiceName | text)) |
     map(select([.ServiceFamilyName, .ServiceName] | join(" ") | test("\\br2\\b"; "i")) |
+      (.ChargePeriodStart | instant) as $from | (.ChargePeriodEnd | instant) as $to |
       if .BillingAccountId != $account or (.SubscriptionId != null and .SubscriptionId != $sub) or
-         .BillingPeriodStart != $period.start_at or .ChargeCategory != "Usage" or
-         (.ChargePeriodStart | fromdateiso8601) < ($period.start_at | fromdateiso8601) or
-         (.ChargePeriodStart | fromdateiso8601) > ($now | fromdateiso8601) or
-         (.ChargePeriodEnd | fromdateiso8601) > ($period.end_at | fromdateiso8601) or
-         .ChargePeriodStart >= .ChargePeriodEnd or (.ConsumedUnit | text | not) or
-         (.ConsumedQuantity | type != "number" or (isfinite | not) or . < 0)
+         (.BillingPeriodStart | instant) != $start or .ChargeCategory != "Usage" or
+         $from < $start or $from > $time or $to > $end or $from >= $to or (.ConsumedUnit | text | not) or
+         (.ConsumedQuantity | type != "number" or (isfinite | not) or isnan or . < 0)
       then error("incomplete charge") else {metric:metric, quantity:.ConsumedQuantity} end) |
     {storage:dimension("storage";10), class_a:dimension("class_a";1000000), class_b:dimension("class_b";10000000)}'
 }
