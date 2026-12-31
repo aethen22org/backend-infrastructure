@@ -29,9 +29,17 @@ jobs:
       TF_INPUT: '0'
       # jq -s must see exactly one response body followed by curl's HTTP status.
       R2_RESULT: >-
+        def text: type == "string" and test("\\S");
         select(length == 2 and .[1] == 200) | .[0] |
         select(.success == true and .errors == [] and (.messages | type == "array")) |
-        .result | select(type == "object")
+        .result | select(type == "object") |
+        if $kind == "managed" then
+          select((.enabled | type == "boolean") and all((.bucketId, .domain); text))
+        elif $kind == "custom" then
+          select(.domains | type == "array" and all(.[]; (.enabled | type == "boolean") and
+            all((.domain, .status.ownership, .status.ssl); text)))
+        elif $kind == "removed" then select(.domain | text)
+        else empty end
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -130,22 +138,24 @@ jobs:
         run: |
           domains="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$TF_VAR_bucket_name/domains"
           api() {
+            local kind=$1
+            shift
             printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" |
               curl -qfsS --max-time 60 --header @- --write-out '\n%{response_code}\n' "$@" |
-              jq -cse "$R2_RESULT"
+              jq -cse --arg kind "$kind" "$R2_RESULT"
           }
           failed=0
-          if ! api -X PUT --json '{"enabled":false}' "$domains/managed" |
+          if ! api managed -X PUT --json '{"enabled":false}' "$domains/managed" |
                jq -e '.enabled == false' > /dev/null; then
             echo '::error::Cannot pin managed access off. Keep enabled=false and check R2 settings (docs/ci.md).'
             failed=1
           fi
-          names=$(api "$domains/custom" | jq -cer '
-            .domains | select(type == "array") |
+          names=$(api custom "$domains/custom" | jq -cer '
+            .domains |
             map(.domain | if type == "string" and length <= 253 and
               test("^[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)+\\z") then . else error("invalid domain") end)')
           while IFS= read -r domain; do
-            if ! api -X DELETE "$domains/custom/$domain" |
+            if ! api removed -X DELETE "$domains/custom/$domain" |
                  jq -e --arg domain "$domain" '.domain == $domain' > /dev/null; then
               printf '::error::Run %s: detach %s in the R2 dashboard now (docs/ci.md).\n' "$GITHUB_RUN_ID" "$domain"
               failed=1
@@ -160,7 +170,7 @@ jobs:
           check() {
             printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" |
               curl -qfsS --max-time 60 --header @- --write-out '\n%{response_code}\n' "$domains/$1" |
-              jq -cse "$R2_RESULT" | jq -e "$2" > /dev/null
+              jq -cse --arg kind "$1" "$R2_RESULT" | jq -e "$2" > /dev/null
           }
           failed=0
           check managed '.enabled == false' || failed=1

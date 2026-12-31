@@ -148,10 +148,20 @@ variant '.pages[1] = .pages[0]' 1 '.reason == "unverifiable_objects"'
 variant 'del(.pages[1].result_info.is_truncated)' 1 '.reason == "unverifiable_objects"'
 variant '.pages[1].result_info.delimited = ["hidden/"]' 1 '.reason == "unverifiable_objects" and .objects_standard == null'
 variant '.bucket.result.storage_class = "InfrequentAccess"' 1 '.bucket_standard == false and .reason == "storage_class"'
-variant '.custom.result.domains = [{"domain":"hidden.example.invalid","enabled":true}]' 0 '.remediation_required and .public_access.managed == false'
+variant 'del(.managed.result.bucketId)' 1 '.reason == "unverifiable_domains" and .public_access == null'
+variant 'del(.managed.result.domain)' 1 '.reason == "unverifiable_domains" and .public_access == null'
+variant '.managed.result.domain = " "' 1 '.reason == "unverifiable_domains"'
 variant 'del(.managed.result.enabled)' 1 '.reason == "unverifiable_domains"'
 variant '.managed.errors = null' 1 '.reason == "unverifiable_domains"'
 variant 'del(.custom.messages)' 1 '.reason == "unverifiable_domains"'
+jq -b '.managed.result.enabled = false' "$fixtures/public-access.json" > "$scratch/custom.json"
+check "$scratch/custom.json" 0 '.remediation_required and .public_access.custom and .public_access.managed == false'
+jq -b '.custom.result.domains[0].enabled = false' "$scratch/custom.json" > "$scratch/disabled.json"
+check "$scratch/disabled.json" 0 '.remediation_required and .public_access.custom == false and .public_access.attached == 1'
+for field in ownership ssl; do
+  jq -b --arg field "$field" 'del(.custom.result.domains[0].status[$field])' "$scratch/custom.json" > "$scratch/no-$field.json"
+  check "$scratch/no-$field.json" 1 '.reason == "unverifiable_domains" and .public_access == null'
+done
 
 # Exercise the exact jq filters without running workflow shell or Terraform.
 policy='' r2_result='' extracting=''
@@ -171,7 +181,7 @@ done < .github/workflows/sync.yml
 [[ -n $r2_result && -n $policy ]]
 reply=$(jq -bce '.managed' "$fixtures/ok.json")
 domain_reply() {
-  printf '%s\n%s\n' "$1" "$2" | jq -bcse "$r2_result"
+  printf '%s\n%s\n' "$1" "$2" | jq -bcse --arg kind "${3:-managed}" "$r2_result"
 }
 domain_reply "$reply" 200 | jq -be '.enabled == false' >/dev/null
 for code in '' 206 302; do
@@ -180,14 +190,31 @@ for code in '' 206 302; do
     exit 1
   fi
 done
-for change in 'del(.errors)' '.messages = null' '.errors = [{message:"hidden"}]' '(.success = false), .'; do
+for change in 'del(.errors)' '.messages = null' '.errors = [{message:"hidden"}]' '(.success = false), .' \
+  'del(.result.bucketId)' 'del(.result.domain)' 'del(.result.enabled)'; do
   invalid=$(jq -bce "$change" <<<"$reply")
   if domain_reply "$invalid" 200 >/dev/null; then
     printf 'FAIL accepted invalid R2 response: %s\n' "$change" >&2
     exit 1
   fi
 done
-printf 'PASS domain response policy: HTTP status, incomplete, conflicting and multiple replies\n'
+custom=$(jq -bce '.custom' "$scratch/custom.json")
+domain_reply "$custom" 200 custom | jq -be '.domains | length == 1' >/dev/null
+domain_reply "$(jq -bce '.custom' "$fixtures/ok.json")" 200 custom | jq -be '.domains == []' >/dev/null
+for field in ownership ssl; do
+  invalid=$(jq -bce '.custom' "$scratch/no-$field.json")
+  if domain_reply "$invalid" 200 custom >/dev/null; then
+    printf 'FAIL accepted custom domain without status.%s\n' "$field" >&2
+    exit 1
+  fi
+done
+removed=$(jq -bce '.result = {domain:.result.domains[0].domain}' <<<"$custom")
+domain_reply "$removed" 200 removed | jq -be '.domain == "attached.example.invalid"' >/dev/null
+if domain_reply "$removed" 200 managed >/dev/null || domain_reply "$removed" 200 custom >/dev/null; then
+  printf 'FAIL accepted a removal receipt as a domain read\n' >&2
+  exit 1
+fi
+printf 'PASS domain response policy: HTTP status, managed, custom, removal, incomplete, conflicting and multiple replies\n'
 
 plan() {
   local actions=$1 allow=$2 expected=$3 status=0

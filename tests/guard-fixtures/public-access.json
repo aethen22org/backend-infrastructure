@@ -27,6 +27,8 @@
   "buckets":{"success":true,"errors":[],"messages":[],"result":{"buckets":[{"name":"backend-infrastructure"}]},"result_info":{"total_count":1}},
   "bucket":{"success":true,"errors":[],"messages":[],"result":{"name":"backend-infrastructure","storage_class":"Standard"}},
   "pages":[{"success":true,"errors":[],"messages":[],"result":[{"storage_class":"Standard"}],"result_info":{"is_truncated":false}}],
-  "managed":{"success":true,"errors":[],"messages":[],"result":{"enabled":true}},
-  "custom":{"success":true,"errors":[],"messages":[],"result":{"domains":[{"domain":"hidden.example.invalid","enabled":true}]}}
+  "managed":{"success":true,"errors":[],"messages":[],"result":{"bucketId":"hidden-bucket","domain":"hidden.example.invalid","enabled":true}},
+  "custom":{"success":true,"errors":[],"messages":[],"result":{"domains":[
+    {"domain":"attached.example.invalid","enabled":true,"status":{"ownership":"active","ssl":"active"}}
+  ]}}
 }

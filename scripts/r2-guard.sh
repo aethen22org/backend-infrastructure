@@ -253,9 +253,13 @@ collect() {
     stage=objects
     inspect_objects
     stage=domains
-    managed=$(fetch managed "$bucket_path/domains/managed" | jq -bc '.result.enabled | if type == "boolean" then . else error("managed") end')
+    # Validate the domain records, but keep identifiers out of the report.
+    managed=$(fetch managed "$bucket_path/domains/managed" | jq -bc '.result |
+      if (.enabled | type == "boolean") and all((.bucketId, .domain); type == "string" and test("\\S"))
+      then .enabled else error("managed") end')
     custom=$(fetch custom "$bucket_path/domains/custom" | jq -bce '.result.domains |
-      select(type == "array" and all(.[]; (.enabled | type == "boolean") and (.domain | type == "string" and length > 0))) |
+      select(type == "array" and all(.[]; (.enabled | type == "boolean") and
+        all((.domain, .status.ownership, .status.ssl); type == "string" and test("\\S")))) |
       {attached:length,custom:any(.[]; .enabled)}')
     public=$(jq -bc --argjson managed "$managed" '. + {managed:$managed}' <<<"$custom")
   fi
