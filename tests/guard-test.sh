@@ -88,6 +88,26 @@ variant '.usage.result[0].SubscriptionId = "other"' 1 '.reason == "unverifiable_
 variant '.usage.result[0].BillingPeriodStart = "2026-01-01T00:00:00Z"' 1 '.reason == "unverifiable_billing"'
 
 # A single misclassified request could leave the account just below the stop.
+for service in 'R2 Class A Operations' 'R2_Class_A_Operations'; do
+  jq -b --arg service "$service" '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 |
+    .ServiceName = $service | .ConsumedUnit = "Class A requests")]' "$fixtures/ok.json" > "$scratch/$service.json"
+  check "$scratch/$service.json" 1 '.reason == "allowance" and .usage.class_a.value == 800000 and .usage.class_a.percent == 80'
+done
+# The completed window uses a generic Requests unit, so only the service names the class.
+jq -b '.completed_usage.result[1].ConsumedQuantity = 799999 |
+  .completed_usage.result += [(.completed_usage.result[1] | .ConsumedQuantity = 1 | .ServiceName = "R2_Class_A_Operations")]' \
+  "$fixtures/rollover.json" > "$scratch/completed-boundary.json"
+check "$scratch/completed-boundary.json" 1 '.reason == "allowance" and .usage.class_a.value == 800000' --completed 2026-02-14
+variant '.usage.result += [(.usage.result[4] | .ConsumedQuantity = 1 | .ServiceFamilyName = "Cloudflare_R2" |
+  .ServiceName = "Operations" | .ConsumedUnit = "Class_B_requests")]' \
+  1 '.reason == "allowance" and .usage.class_b.value == 8000000'
+# Only a distinct R2 token in a service field can establish attribution.
+variant '.usage.result[0] |= (.ServiceName = "R20_Class_A_Operations" | .ConsumedUnit = "Class A requests")' \
+  0 '.usage.class_a.value == 799999'
+variant '.usage.result[0].ChargeDescription = "R2_Class_A_Operations"' 1 '.reason == "unverifiable_billing" and .usage == null'
+variant '.usage.result[0].ConsumedUnit = "R2_Requests"' 1 '.reason == "unverifiable_billing" and .usage == null'
+variant '.usage.result[3] |= (.ServiceName = "R2_Class_B_Operations" | .ConsumedUnit = "Class A requests")' \
+  1 '.reason == "unverifiable_billing" and .usage == null'
 variant '.usage.result += [(.usage.result[3] | .ConsumedQuantity = 1 |
   .ServiceName = "Class A Operations" | del(.ChargeDescription))]' \
   1 '.reason == "unverifiable_billing" and .usage == null'

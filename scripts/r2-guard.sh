@@ -119,16 +119,19 @@ billed() {
       all((.PricingQuantity, .CumulatedPricingQuantity); finite_number and floor == .) and
       all((.ListCost, .ContractedCost, .EffectiveCost, .BilledCost, .CumulatedContractedCost); finite_number) and
       ((has("ServiceFamilyName") | not) or (.ServiceFamilyName | text));
+    # jq treats underscores as word characters. Split them before matching
+    # both the service token and its units, classes and storage hints.
+    def billing_label: ascii_downcase | gsub("_+"; " ");
     # Only service fields establish attribution. A conflicting hint in the
     # description or unit makes it unsafe to discard the row as unrelated.
-    def mentions_r2: . != null and test("\\br2\\b"; "i");
+    def mentions_r2: . != null and (billing_label | test("\\br2\\b"));
     def r2_charge:
       if (.ServiceName | mentions_r2) or (.ServiceFamilyName | mentions_r2) then true
       elif (.ChargeDescription | mentions_r2) or (.ConsumedUnit | mentions_r2) then error("ambiguous R2 service")
       else false end;
     def metric:
-      (.ConsumedUnit | ascii_downcase) as $unit |
-      ([.ServiceFamilyName, .ServiceName, .ChargeDescription, .ConsumedUnit] | join(" ") | ascii_downcase) as $label |
+      (.ConsumedUnit | billing_label) as $unit |
+      ([.ServiceFamilyName, .ServiceName, .ChargeDescription, .ConsumedUnit] | join(" ") | billing_label) as $label |
       ($label | test("\\bclass[ -]?a\\b")) as $class_a |
       ($label | test("\\bclass[ -]?b\\b")) as $class_b |
       if $label | test("infrequent|\\bia\\b") then error("nonstandard")
