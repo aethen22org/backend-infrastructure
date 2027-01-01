@@ -63,8 +63,12 @@ Partial Content and redirects even if the body contains a success response.
 4. Read `result_info.total_count` from the first unfiltered [bucket list](https://developers.cloudflare.com/api/r2/buckets/methods/list/).
    A total larger than that page requires a nonblank continuation cursor.
    If the count and pagination disagree, stop and retry once the count settles.
-   Only the count is needed, so the guard does not fetch more bucket pages.
-   Check the target's own storage class and every object page (up to 1,000 objects per request).
+   The first unfiltered bucket page must contain distinct, nonblank bucket names.
+   For a complete list, the backend bucket must appear on this page; for a
+   paginated list, it may be on a later page. The guard does not fetch more
+   bucket pages. It requires Standard on the direct backend read and on the
+   first page if that page reports the backend's class. Other buckets' classes
+   do not affect this check. Check every object page (up to 1,000 objects per request).
    Missing or repeated cursors on truncated pages, grouped prefixes that hide
    objects, empty results or any storage class other than Standard fail closed.
    Read managed and custom domains.

@@ -152,6 +152,22 @@ variant '.buckets.result_info.total_count = 1' 1 '.reason == "unverifiable_bucke
 variant '.buckets.result_info.is_truncated = false' 1 '.reason == "unverifiable_buckets" and .bucket_count == null'
 variant '.buckets.result_info = {total_count:1, is_truncated:true}' 1 '.reason == "unverifiable_buckets" and .bucket_count == null'
 variant '.buckets.result_info = {total_count:1, cursor:""}' 0 '.bucket_count == 1 and .objects_standard'
+# A successful direct read cannot make a contradictory bucket list reliable.
+variant '.buckets.result.buckets[0].storage_class = "InfrequentAccess"' \
+  1 '.reason == "unverifiable_buckets" and .bucket_standard == null and .objects_standard == null'
+variant '.buckets.result_info = {total_count:1} | .buckets.result.buckets = [null]' \
+  1 '.reason == "unverifiable_buckets" and .bucket_count == null'
+variant '.buckets.result.buckets[0].name = " "' 1 '.reason == "unverifiable_buckets"'
+variant '.buckets.result_info = {total_count:2} | .buckets.result.buckets += .buckets.result.buckets' \
+  1 '.reason == "unverifiable_buckets" and .bucket_count == null'
+variant '.buckets.result_info = {total_count:1} | .buckets.result.buckets[0].name = "hidden-other"' \
+  1 '.reason == "unverifiable_buckets" and .bucket_count == null'
+# The target may be on a later page. Other buckets need not use Standard.
+variant '.buckets.result.buckets = [{name:"hidden-other",storage_class:"InfrequentAccess"}]' \
+  0 '.bucket_count == 2 and .bucket_standard'
+variant '.buckets.result_info = {total_count:2} | .buckets.result.buckets[0].storage_class = "Standard" |
+  .buckets.result.buckets += [{name:"hidden-other",storage_class:"InfrequentAccess"}]' \
+  0 '.bucket_count == 2 and .bucket_standard'
 variant '.pages[1] = .pages[0]' 1 '.reason == "unverifiable_objects"'
 variant 'del(.pages[1].result_info.is_truncated)' 1 '.reason == "unverifiable_objects"'
 variant '.pages[1].result_info.delimited = ["hidden/"]' 1 '.reason == "unverifiable_objects" and .objects_standard == null'

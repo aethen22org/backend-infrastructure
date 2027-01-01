@@ -247,11 +247,17 @@ collect() {
     stage=buckets
     # This first page is unfiltered. A larger total requires a continuation
     # cursor, but the count itself needs no additional ListBuckets requests.
-    count=$(fetch buckets r2/buckets | jq -bce '
-      (.result.buckets | select(type == "array" and length > 0) | length) as $size |
+    count=$(fetch buckets r2/buckets | jq -bce --arg name "$bucket" '
+      (.result.buckets | select(type == "array" and length > 0)) as $rows |
+      ($rows | length) as $size |
+      select(all($rows[]; .name | type == "string" and test("\\S"))) |
+      select(($rows | unique_by(.name) | length) == $size) |
+      # The list may omit storage_class, but must not contradict a Standard read.
+      select(all($rows[] | select(.name == $name); (has("storage_class") | not) or .storage_class == "Standard")) |
       .result_info |
       select(.total_count | type == "number" and isfinite and floor == . and . >= $size) |
       (.total_count > $size) as $more |
+      select($more or any($rows[]; .name == $name)) |
       select((has("is_truncated") | not) or .is_truncated == $more) |
       select(if $more then .cursor | type == "string" and test("\\S")
              else .cursor == null or .cursor == "" end) |
