@@ -66,7 +66,10 @@ must return HTTP 200 and one success response with an empty `errors` array,
 a `messages` array and the expected result. Both the guard and the repair job
 require `bucketId`, `domain` and `enabled` for managed access. Each custom
 attachment needs `domain`, `enabled`, `status.ownership` and `status.ssl`.
-Partial responses, redirects and missing fields are not proof of privacy.
+The [custom-domain list](https://developers.cloudflare.com/api/r2/buckets/domains/custom/methods/list/)
+has no pagination parameters. If a response includes non-null `result_info`,
+the guard and sync job reject it rather than treating an empty page as proof
+of privacy. Partial responses, redirects and missing fields also fail closed.
 
 If a managed write is rejected, keep the pin, stop sync and escalate the
 permission/API blocker. For a failed removal, follow the run's error annotation:

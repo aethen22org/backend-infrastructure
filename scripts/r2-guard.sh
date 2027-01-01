@@ -257,7 +257,9 @@ collect() {
     managed=$(fetch managed "$bucket_path/domains/managed" | jq -bc '.result |
       if (.enabled | type == "boolean") and all((.bucketId, .domain); type == "string" and test("\\S"))
       then .enabled else error("managed") end')
-    custom=$(fetch custom "$bucket_path/domains/custom" | jq -bce '.result.domains |
+    # Unlike objects, the custom-domain list has no next-page request. A page cannot prove privacy.
+    custom=$(fetch custom "$bucket_path/domains/custom" | jq -bce '
+      select(.result_info == null) | .result.domains |
       select(type == "array" and all(.[]; (.enabled | type == "boolean") and
         all((.domain, .status.ownership, .status.ssl); type == "string" and test("\\S")))) |
       {attached:length,custom:any(.[]; .enabled)}')

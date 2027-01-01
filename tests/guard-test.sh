@@ -201,6 +201,16 @@ done
 custom=$(jq -bce '.custom' "$scratch/custom.json")
 domain_reply "$custom" 200 custom | jq -be '.domains | length == 1' >/dev/null
 domain_reply "$(jq -bce '.custom' "$fixtures/ok.json")" 200 custom | jq -be '.domains == []' >/dev/null
+# An empty first page must not prove privacy before init or after remediation.
+for info in '{"is_truncated":true,"cursor":"hidden"}' '{"count":0,"total_count":1}'; do
+  jq -b --argjson info "$info" '.custom.result_info = $info' "$fixtures/ok.json" > "$scratch/paged-domains.json"
+  check "$scratch/paged-domains.json" 1 '.reason == "unverifiable_domains" and .public_access == null and .remediation_required == null'
+  paged=$(jq -bce '.custom' "$scratch/paged-domains.json")
+  if domain_reply "$paged" 200 custom >/dev/null; then
+    printf 'FAIL accepted a page as the complete custom-domain list\n' >&2
+    exit 1
+  fi
+done
 for field in ownership ssl; do
   invalid=$(jq -bce '.custom' "$scratch/no-$field.json")
   if domain_reply "$invalid" 200 custom >/dev/null; then

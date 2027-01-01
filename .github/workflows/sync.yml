@@ -28,10 +28,12 @@ jobs:
       TF_IN_AUTOMATION: '1'
       TF_INPUT: '0'
       # jq -s must see exactly one response body followed by curl's HTTP status.
+      # The custom-domain endpoint returns the whole list, never a page.
       R2_RESULT: >-
         def text: type == "string" and test("\\S");
         select(length == 2 and .[1] == 200) | .[0] |
         select(.success == true and .errors == [] and (.messages | type == "array")) |
+        select($kind != "custom" or .result_info == null) |
         .result | select(type == "object") |
         if $kind == "managed" then
           select((.enabled | type == "boolean") and all((.bucketId, .domain); text))
