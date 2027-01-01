@@ -245,8 +245,17 @@ collect() {
     stage=billing
     usage=$(fetch usage billable-usage | billed)
     stage=buckets
-    count=$(fetch buckets r2/buckets | jq -bce 'select(.result.buckets | type == "array" and length > 0) |
-      (.result.buckets | length) as $size | .result_info.total_count | select(type == "number" and isfinite and floor == . and . >= $size)')
+    # This first page is unfiltered. A larger total requires a continuation
+    # cursor, but the count itself needs no additional ListBuckets requests.
+    count=$(fetch buckets r2/buckets | jq -bce '
+      (.result.buckets | select(type == "array" and length > 0) | length) as $size |
+      .result_info |
+      select(.total_count | type == "number" and isfinite and floor == . and . >= $size) |
+      (.total_count > $size) as $more |
+      select((has("is_truncated") | not) or .is_truncated == $more) |
+      select(if $more then .cursor | type == "string" and test("\\S")
+             else .cursor == null or .cursor == "" end) |
+      .total_count')
     bucket_path="r2/buckets/$bucket"
     bucket_ok=$(fetch bucket "$bucket_path" | jq -bc --arg name "$bucket" '.result |
       if .name == $name and (.storage_class | type == "string") then .storage_class == "Standard" else error("bucket") end')

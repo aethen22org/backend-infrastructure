@@ -60,8 +60,11 @@ Partial Content and redirects even if the body contains a success response.
    `source: analytics-estimate`, `informational: true`. It may be null. It can
    neither trigger a threshold nor fill a missing charge. A failure report
    identifies the unverifiable stage; unavailable values are not substituted.
-4. Read `result_info.total_count` from the R2 buckets list. Check the target's
-   own storage class and every object page (up to 1,000 objects per request).
+4. Read `result_info.total_count` from the first unfiltered [bucket list](https://developers.cloudflare.com/api/r2/buckets/methods/list/).
+   A total larger than that page requires a nonblank continuation cursor.
+   If the count and pagination disagree, stop and retry once the count settles.
+   Only the count is needed, so the guard does not fetch more bucket pages.
+   Check the target's own storage class and every object page (up to 1,000 objects per request).
    Missing or repeated cursors on truncated pages, grouped prefixes that hide
    objects, empty results or any storage class other than Standard fail closed.
    Read managed and custom domains.
