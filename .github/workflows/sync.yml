@@ -1,0 +1,187 @@
+name: Sync private R2 backend
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '37 5 * * *'
+  workflow_dispatch:
+    inputs:
+      allow_destroy:
+        description: Permit destruction in this saved plan only
+        type: boolean
+        default: false
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: backend-infrastructure.tfstate
+  cancel-in-progress: false
+jobs:
+  sync:
+    if: github.repository == 'aethen22org/backend-infrastructure' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      TF_IN_AUTOMATION: '1'
+      TF_INPUT: '0'
+      # jq -s must see exactly one response body followed by curl's HTTP status.
+      # The custom-domain endpoint returns the whole list, never a page.
+      R2_RESULT: >-
+        def text: type == "string" and test("\\S");
+        select(length == 2 and .[1] == 200) | .[0] |
+        select(.success == true and .errors == [] and (.messages | type == "array")) |
+        select($kind != "custom" or .result_info == null) |
+        .result | select(type == "object") |
+        if $kind == "managed" then
+          select((.enabled | type == "boolean") and all((.bucketId, .domain); text))
+        elif $kind == "custom" then
+          select(.domains | type == "array" and all(.[]; (.enabled | type == "boolean") and
+            all((.domain, .status.ownership, .status.ssl); text)))
+        elif $kind == "removed" then select(.domain | text)
+        else empty end
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check billing and storage before any Terraform operation
+        env: &read_api
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_READ }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TF_VAR_bucket_name: ${{ secrets.R2_BUCKET_NAME }}
+        run: bash scripts/r2-guard.sh
+      - name: Render backend configuration
+        env:
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BUCKET: ${{ secrets.R2_BUCKET_NAME }}
+        run: |
+          umask 077
+          [[ $ACCOUNT =~ ^[0-9a-f]{32}$ && $BUCKET =~ ^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$ ]]
+          sed -e "s/<account-id>/$ACCOUNT/g" -e "s/<bucket>/$BUCKET/g" backend.hcl.tpl > src/backend.resolved.hcl
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: Initialize read-only state access
+        working-directory: src
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_READ_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          [[ -n $AWS_ACCESS_KEY_ID && -n $AWS_SECRET_ACCESS_KEY ]]
+          terraform init -backend-config=backend.resolved.hcl
+      - name: Check formatting and validate
+        run: |
+          terraform fmt -check -recursive src
+          cd src
+          terraform validate
+      - name: Check out the factory lint policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: aethen22org/software-factory
+          ref: bfc70169ded5181705c99febf0630aaf9127e15c
+          sparse-checkout: src/cron
+          path: .factory-policy
+          persist-credentials: false
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337
+        with:
+          tflint_version: v0.66.0
+          cache: false
+      - name: Lint Terraform with factory policy
+        working-directory: src
+        run: |
+          policy="$GITHUB_WORKSPACE/.factory-policy/src/cron"
+          export TFLINT_OPA_POLICY_DIR="$policy/policies"
+          tflint --init --config="$policy/quality.tflint.hcl"
+          tflint --config="$policy/quality.tflint.hcl"
+      - name: Save one read-only plan
+        working-directory: src
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_READ_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_READ_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_READ }}
+          TF_VAR_account_id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TF_VAR_bucket_name: ${{ secrets.R2_BUCKET_NAME }}
+        run: |
+          umask 077
+          terraform plan -out=tfplan.backend -lock=false > /dev/null
+      - name: Reject destruction, replacements and missing managed state
+        working-directory: src
+        env:
+          ALLOW_DESTROY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_destroy == true }}
+          BUCKET: ${{ secrets.R2_BUCKET_NAME }}
+        run: |
+          terraform show -json tfplan.backend | jq -e --arg allow "$ALLOW_DESTROY" --arg bucket "$BUCKET" '
+            .errored == false and .complete == true and
+            any(.prior_state.values.root_module.resources[];
+                .address == "cloudflare_r2_bucket.backend" and .values.id == $bucket) and
+            (.resource_changes | type == "array" and length > 0 and all(.[];
+              .change.actions | type == "array" and length > 0 and
+              all(.[]; . == "read" or . == "no-op" or . == "create" or . == "update" or
+                       (. == "delete" and $allow == "true"))))
+          ' > /dev/null || { echo '::error::Unsafe or incomplete saved plan. See docs/ci.md.'; exit 1; }
+      - name: Apply only the checked plan with locking
+        id: apply
+        working-directory: src
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_WRITE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_WRITE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_WRITE_SECRET_ACCESS_KEY }}
+        run: |
+          [[ -n $CLOUDFLARE_API_TOKEN && -n $AWS_ACCESS_KEY_ID && -n $AWS_SECRET_ACCESS_KEY ]]
+          terraform apply tfplan.backend > /dev/null
+      - name: Disable managed access and detach all custom domains
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_WRITE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TF_VAR_bucket_name: ${{ secrets.R2_BUCKET_NAME }}
+        run: |
+          domains="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$TF_VAR_bucket_name/domains"
+          api() {
+            local kind=$1
+            shift
+            printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" |
+              curl -qfsS --max-time 60 --header @- --write-out '\n%{response_code}\n' "$@" |
+              jq -cse --arg kind "$kind" "$R2_RESULT"
+          }
+          failed=0
+          if ! api managed -X PUT --json '{"enabled":false}' "$domains/managed" |
+               jq -e '.enabled == false' > /dev/null; then
+            echo '::error::Cannot pin managed access off. Keep enabled=false and check R2 settings (docs/ci.md).'
+            failed=1
+          fi
+          names=$(api custom "$domains/custom" | jq -cer '
+            .domains |
+            map(.domain | if type == "string" and length <= 253 and
+              test("^[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)+\\z") then . else error("invalid domain") end)')
+          while IFS= read -r domain; do
+            if ! api removed -X DELETE "$domains/custom/$domain" |
+                 jq -e --arg domain "$domain" '.domain == $domain' > /dev/null; then
+              printf '::error::Run %s: detach %s in the R2 dashboard now (docs/ci.md).\n' "$GITHUB_RUN_ID" "$domain"
+              failed=1
+            fi
+          done < <(jq -r '.[]' <<<"$names")
+          exit "$failed"
+      - name: Re-read both domain endpoints and require private access
+        if: ${{ !cancelled() && steps.apply.outcome == 'success' }}
+        env: *read_api
+        run: |
+          domains="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$TF_VAR_bucket_name/domains"
+          check() {
+            printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" |
+              curl -qfsS --max-time 60 --header @- --write-out '\n%{response_code}\n' "$domains/$1" |
+              jq -cse --arg kind "$1" "$R2_RESULT" | jq -e "$2" > /dev/null
+          }
+          failed=0
+          check managed '.enabled == false' || failed=1
+          check custom '.domains == []' || failed=1
+          if (( failed )); then
+            echo '::error::Private access not verified. Check both R2 dashboard settings (docs/ci.md).'
+            exit 1
+          fi
+      - name: Remove saved plan and rendered backend even on failure
+        if: always()
+        working-directory: src
+        run: rm -f -- tfplan.backend backend.resolved.hcl .terraform/terraform.tfstate

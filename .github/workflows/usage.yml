@@ -1,0 +1,92 @@
+name: Report R2 usage
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: r2-usage-reports
+  cancel-in-progress: false
+jobs:
+  usage:
+    if: github.repository == 'aethen22org/backend-infrastructure' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Capture the daily report without discarding a stop verdict
+        id: daily
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_READ }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TF_VAR_bucket_name: ${{ secrets.R2_BUCKET_NAME }}
+        run: |
+          echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+          status=0
+          bash scripts/r2-guard.sh > usage.json || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      - name: Upload only sanitized daily usage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: r2-usage-${{ steps.daily.outputs.day }}
+          path: usage.json
+          if-no-files-found: error
+      - name: Identify the first report after rollover, including missed schedules
+        id: rollover
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! jq -e '.completed_period != null' usage.json > /dev/null; then exit 0; fi
+          start=$(jq -er '.completed_period.start' usage.json)
+          end=$(jq -er '.completed_period.end' usage.json)
+          [[ $start =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $end =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+          name="r2-period-summary-$start-$end"
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
+            --jq '.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and
+              .workflow_run.repository_id == .workflow_run.head_repository_id) | .workflow_run.id')
+          for run in $runs; do
+            [[ $run =~ ^[0-9]+$ ]]
+            source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '
+              select(.path == ".github/workflows/usage.yml" and (.event == "schedule" or .event == "workflow_dispatch")) | .id')
+            if [[ $source == "$run" ]]; then exit 0; fi
+          done
+          echo "start=$start" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Fetch actual charges for the closed window, not a daily snapshot
+        if: steps.rollover.outputs.start != ''
+        id: summary
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_READ }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TF_VAR_bucket_name: ${{ secrets.R2_BUCKET_NAME }}
+          START: ${{ steps.rollover.outputs.start }}
+        run: |
+          status=0
+          bash scripts/r2-guard.sh --completed "$START" > summary.json || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          # Never mark an unavailable period as reported; retry it on the next run.
+          jq -e --arg start "$START" '.period.start == $start and .usage != null and
+            (.reason == "within_limits" or .reason == "allowance")' summary.json > /dev/null
+      - name: Upload only the completed period summary
+        if: steps.rollover.outputs.start != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.rollover.outputs.name }}
+          path: summary.json
+          if-no-files-found: error
+      - name: Enforce both guard results after publication
+        if: always()
+        env:
+          DAILY_STATUS: ${{ steps.daily.outputs.status }}
+          SUMMARY_STATUS: ${{ steps.summary.outputs.status }}
+          START: ${{ steps.rollover.outputs.start }}
+        run: |
+          [[ $DAILY_STATUS == 0 ]]
+          [[ -z $START || $SUMMARY_STATUS == 0 ]]
